@@ -35,41 +35,58 @@ Tree resolution detects missing references and cycles before compilation.
 
 ### Handoff and AsTool modes
 
-By default a subagent shares the parent's Session: the parent transfers control
-and the subagent answers in the same conversation history. `mode: AsTool`
-on the binding changes the call model. The parent calls the subagent as a tool and
-receives its answer, and every call runs in a session of its own, seeded with a
-copy of the parent's state:
+Use `mode: AsTool` when the parent needs to review a specialist's answer and
+continue. For example, the parent can send two different requests to the same
+reviewer and reconcile the results.
 
 ```yaml
 tools:
   - subAgent:
       name: reviewer
-      description: Review proposed changes before applying them.
-      mode: AsTool
+      description: Review the supplied evidence and return a finding.
       templateRef:
-        name: review-context
+        name: reviewer
+      mode: AsTool
 ```
 
-| | `Handoff` (default) | `AsTool` |
-| --- | --- | --- |
-| Control flow | The parent transfers the conversation | The parent calls a tool and gets a result |
-| History the subagent sees | The whole conversation | Only the request it was given |
-| Parallel calls | Share one conversation | One session each |
-| State | Shared | A copy; writes are not copied back |
-| Human input and approvals | Reach the person through the parent | Not possible |
+The parent decides when to delegate and what to include in each request.
+On Claude, use a foreground `Agent` call. On Codex, spawn the named role
+with `fork_context` omitted or false and wait for its thread. A full-history
+fork inherits the parent role. The mode does not force the parent to take
+these steps. With these call patterns, each reviewer gets a fresh conversation
+and the parent can match results or failures to calls that overlap and finish
+out of order.
 
-Use `AsTool` to fan out to the same subagent in parallel, to keep a long parent
-conversation out of the subagent's context, or to keep the subagent from seeing
-what the parent was told. The copy of the parent's state is what the subagent
-starts from, so do not keep values there that it should not see.
+For portability, use a **prompt-only** child template. It declares no tools
+(including nested subagents), skills or plugins. On Claude and Codex, the
+child must also use the parent's provider and authentication configuration.
+The CLI harnesses compile this binding to their existing native delegation
+mechanisms. Omitting the mode or setting `Handoff` preserves existing behavior.
 
-The Go ADK runs each call in an in-memory ADK session inside the parent Actor.
-BYO images must implement the binding themselves. The Python ADK does not implement it.
+| Behavior | Go ADK | Claude | Codex |
+| --- | --- | --- | --- |
+| Omitted or `Handoff` | Transfer control in the same history | Native local agent | Native role |
+| `AsTool` invocation | In-memory session per call | Foreground `Agent` call | Spawn a fresh thread and wait for it |
+| Result association | Tool call ID | Tool use ID | Wait result keyed by spawned thread |
+| State | Parent state copied in, child writes stay local | Native conversation, no ADK state copy or merge | Native thread, no ADK state copy or merge |
+| Tools | Child bindings plus enabled built-ins such as file and shell tools | Native built-ins such as Read, Edit and Bash, with inherited access | Native tools such as command execution, with inherited access |
+| Working directory | Shared Actor filesystem | Shared workspace | Shared workspace |
+| Human input and approvals | Cannot pause. No `ask_user` | Keep interactive work in the parent | Child-thread MCP approvals are declined. Use the root thread |
 
-If your Harness pins a Go ADK image, use a build that supports `mode: AsTool`.
-Older builds ignore the field and use `Handoff` behavior, so the specialist can
-see the parent’s conversation history and take over the conversation.
+Use Shared bindings within one trust boundary. A child can still see supplied
+context, files, or data available through inherited tools. A prompt-only
+template gives no read-only guarantee. On Go ADK, copied state may include the
+opening message prefix in `session_name`. Keep sensitive data out of shared
+state. A background launch or spawn acknowledgement alone cannot establish
+that the reviewer finished.
+
+The [portable delegation test](../../go/core/test/e2e/subagent_review_test.go)
+checks the parent model's input. A caller inspecting `GetTask` has different
+evidence. In particular, the Codex harness records operation statuses for
+spawn and wait without the child result or the thread association.
+
+BYO images must implement the binding themselves. The Python ADK does not
+implement it. Older Go ADK images may ignore the mode and transfer control.
 
 Give each `AsTool` binding a name unique among the parent’s tools. When an MCP
 binding exposes all tools, their names are discovered at runtime and a collision
@@ -77,21 +94,19 @@ fails the model request.
 
 The controller reports `Compatible=False` for these configurations:
 
-- A Codex or Claude Harness with an `AsTool` binding.
+- A Claude or Codex `AsTool` child declaring tools, skills or plugins.
 - An `AsTool` binding whose name matches an explicitly selected MCP tool on the parent.
 - An `AsTool` subagent with an MCP binding that sets `requireApproval`.
-- An `AsTool` binding with in-process ADK token exchange configured through
+- A Go ADK `AsTool` binding with in-process token exchange configured through
   `runtimeDefaults.tokenPropagation.stsWellKnownUri`. The ADK caches the
   exchanged credential by session and caller. Each subagent call starts a new
   ADK session, so its MCP requests cannot use the parent's cached credential.
   Plain token propagation alone is compatible with this binding.
 
-An `AsTool` subagent cannot pause for human input and does not expose `ask_user`.
-If an MCP tool requests URL elicitation at runtime, the child session cannot
-resume. The parent receives a failed tool result and can continue.
+On Go ADK, an MCP request for URL elicitation fails the call. The parent
+receives the failure and can continue.
 
-The root agent has no parent and must leave mode unset. A `Handoff` or
-omitted binding keeps its previous behavior, and its revisions do not change.
+The root agent has no parent and must leave mode unset.
 
 ## Dedicated agent tools
 
