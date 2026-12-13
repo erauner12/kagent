@@ -572,23 +572,33 @@ func startAskUserMock(t *testing.T, harness testHarness) string {
 
 func TestSharedAgentInteraction(t *testing.T) {
 	t.Parallel()
+	target := interactionTarget(t)
 	forEachHarness(t, func(t *testing.T, harness testHarness) {
 		t.Parallel()
-		switch harness.name {
-		case codexE2EHarness:
-			t.Skip("a deterministic Codex subagent model fixture is not available yet")
+		request, answer := "Ask the specialist", "Answer from the shared specialist."
+		var root, child string
+		var probe *reviewProbe
+		if harness.name == claudeE2EHarness || harness.name == codexE2EHarness {
+			request, answer = reviewStart, reviewFinal
+			probe = &reviewProbe{t: t}
+			root, child = createReviewTemplates(t, harness, probe, "")
+		} else {
+			root, child = createLocalSubagentTemplates(t, harness, startSharedInteractionMock(t), "")
 		}
-		fixture := newSharedInteractionFixture(t, harness, interactionTarget(t))
-		_, _, task := fixture.send(t, "Ask the specialist")
-		if task.Status.State != a2atype.TaskStateCompleted || !strings.Contains(taskText(task), "Answer from the shared specialist.") {
+		fixture := newInteractionFixtureForTemplate(t, harness, target, root)
+		_, _, task := fixture.send(t, request)
+		if task.Status.State != a2atype.TaskStateCompleted || !strings.Contains(taskText(task), answer) {
 			t.Fatalf("A2A task state = %s, text = %q, want completed task with shared child response", task.Status.State, taskText(task))
+		}
+		if probe != nil {
+			probe.assertCalls(false)
 		}
 		sessions, err := fixture.sessions.ListSessions(fixture.ctx, &apiv1.ListSessionsRequest{})
 		if err != nil {
 			t.Fatalf("list Sessions: %v", err)
 		}
 		for _, session := range sessions.GetSessions() {
-			if session.GetAgent().GetRef().GetName() == fixture.childTemplate {
+			if session.GetAgent().GetRef().GetName() == child {
 				t.Fatalf("Shared child created Session %q", session.GetId())
 			}
 		}
@@ -775,11 +785,6 @@ type interactionFixture struct {
 	tenant      string
 }
 
-type sharedInteractionFixture struct {
-	*interactionFixture
-	childTemplate string
-}
-
 func interactionTarget(t *testing.T) string {
 	t.Helper()
 	rawURL := kagentenv.E2EAPIURL.Get()
@@ -863,32 +868,6 @@ func deleteIdleSession(ctx context.Context, sessions apiv1.SessionServiceClient,
 			return false, err
 		}
 	})
-}
-
-func newSharedInteractionFixture(t *testing.T, harness testHarness, target string) *sharedInteractionFixture {
-	t.Helper()
-	var root, child string
-	if harness.name == claudeE2EHarness {
-		raw, err := claudeInteractionMocks.ReadFile("mocks/invoke_claude_local_subagent.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw = bytes.ReplaceAll(raw, []byte("Delegate this request to the specialist."), []byte("Ask the specialist"))
-		raw = bytes.ReplaceAll(raw, []byte("CLAUDE_SUBAGENT_FINAL"), []byte("Answer from the shared specialist."))
-		var cfg mockllm.Config
-		if err := json.Unmarshal(raw, &cfg); err != nil {
-			t.Fatal(err)
-		}
-		kube := interactionKubeClient(t)
-		model := harness.createModel(t, kube, reachableModelURL(t, startMockLLMConfig(t, cfg)), nil)
-		root, child = createClaudeLocalAgentTemplates(t, kube, model, "CLAUDE_LOCAL_SPECIALIST_INSTRUCTION")
-	} else {
-		root, child = createLocalSubagentTemplates(t, harness, startSharedInteractionMock(t), "")
-	}
-	return &sharedInteractionFixture{
-		interactionFixture: newInteractionFixtureForTemplate(t, harness, target, root),
-		childTemplate:      child,
-	}
 }
 
 func (f *interactionFixture) send(t *testing.T, text string) (*a2atype.Message, *a2apb.SendMessageRequest, *a2atype.Task) {
