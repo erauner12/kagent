@@ -6,19 +6,22 @@ import (
 	"github.com/kagent-dev/kagent/go/api/v1alpha3"
 )
 
-// validateSubAgentMode rejects an AsTool subagent that the selected
-// runtime cannot run as intended.
-//
-// An AsTool subagent runs as a tool call in a session of its own, inside the
-// parent's runtime. Only runtimes that build subagents from the shared ADK
-// configuration can do that. The subagent also has no way to reach a person:
-// its session ends with the tool call, so a tool that waits for human approval
-// cannot be resumed.
+// validateSubAgentMode checks the binding before the harness compiles it.
+// Shared CLI reviewers use native delegation with the parent's provider and
+// credentials. Restrict AsTool to the prompt-only contract even if a harness
+// later supports additional resources for other modes.
 func validateSubAgentMode(runtime HarnessType, name string, mode v1alpha3.SubAgentMode, parent, child *AgentInput) error {
 	if mode != v1alpha3.SubAgentModeAsTool {
 		return nil
 	}
-	if runtime != HarnessTypeKagent && runtime != HarnessTypeBYO {
+	switch runtime {
+	case HarnessTypeKagent, HarnessTypeBYO:
+	case HarnessTypeClaude, HarnessTypeCodex:
+		spec := child.Template.Spec
+		if len(spec.Tools) != 0 || len(spec.Skills) != 0 || len(spec.Plugins) != 0 {
+			return NewValidationError("subagent %q uses AsTool mode, which requires a prompt-only template on %q (no tools, skills or plugins)", name, runtime)
+		}
+	default:
 		return NewValidationError("subagent %q uses AsTool mode, which Harness runtime %q does not support", name, runtime)
 	}
 	for _, tool := range parent.MCPTools {

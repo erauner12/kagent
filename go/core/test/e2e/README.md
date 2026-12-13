@@ -121,8 +121,14 @@ default. Missing Harness fixtures, preparation failures, and runtime errors
 must fail, not skip. Keep genuinely harness-specific features (native tool
 events, SDK tracing, kagent compaction) in separate tests.
 
-Current explicit gaps are structured output outside kagent and the Codex
-shared-subagent model fixture. These gaps appear as skips in verbose/JSON test output, including in CI.
+Structured output outside kagent is an explicit skip in verbose and JSON test output.
+
+`TestSharedAgentInteraction` covers omitted mode on every harness.
+`TestPortableAsTool` uses the same prompt-only reviewer binding for each
+harness. The test seeds a prior turn, records child inputs, holds the first
+of two calls at inference until the second responds, and repeats with a
+non-retryable error on the second call. It checks the replies seen by the
+parent model independently of the identical final answer in all three cases.
 
 Run one behavior across all harnesses, or select one harness for debugging:
 

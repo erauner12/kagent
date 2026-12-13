@@ -139,16 +139,38 @@ func TestUndefinedModeValue(t *testing.T) {
 
 func TestParentContinuesAfterParallelDelegation(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "test-key")
+	t.Run("Given two calls to one reviewer, when the second finishes first, assert that the parent receives both replies by call ID", func(t *testing.T) {
+		results := runParallelDelegation(t, http.StatusOK)
+		require.Equal(t, map[string]string{"review-a": "add a readiness check", "review-b": "keep the old release", "estimate": "two minutes"}, results)
+	})
+	t.Run("Given two calls to one reviewer, when the second fails first, assert that the parent receives its error and the other replies", func(t *testing.T) {
+		results := runParallelDelegation(t, http.StatusBadRequest)
+		require.Len(t, results, 3)
+		require.Equal(t, "add a readiness check", results["review-a"])
+		require.Equal(t, "two minutes", results["estimate"])
+		var failure struct {
+			IsError bool   `json:"isError"`
+			Error   string `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(results["review-b"]), &failure))
+		require.True(t, failure.IsError)
+		require.NotEmpty(t, failure.Error)
+	})
+}
+
+func runParallelDelegation(t *testing.T, rollbackStatus int) map[string]string {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	reviewerStarted := make(chan struct{})
+	rolloutStarted := make(chan struct{})
+	rollbackReturned := make(chan struct{})
 	estimateReturned := make(chan struct{})
 	cfg, err := mockllm.LoadConfigFromFile("testdata/mock_parallel_subagents.json", testdata)
 	require.NoError(t, err)
 	provider := mockllm.NewOpenAIProvider(cfg.OpenAI)
-	var firstReviewer sync.Once
 	var mu sync.Mutex
 	var tasks []string
+	results := map[string]string{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req chatRequest
 		var body bytes.Buffer
@@ -169,39 +191,63 @@ func TestParentContinuesAfterParallelDelegation(t *testing.T) {
 					inputs = append(inputs, fmt.Sprint(m.Content))
 				}
 			}
-			assert.Len(t, inputs, 1, "each child should see only its own task")
+			if !assert.Len(t, inputs, 1, "each child should see only its own task") {
+				http.Error(w, "invalid child request", http.StatusBadRequest)
+				return
+			}
 			assert.NotContains(t, body.String(), "private rollout plan")
 			assert.NotContains(t, names, "ask_user")
 			mu.Lock()
 			tasks = append(tasks, inputs...)
 			mu.Unlock()
-			wait := reviewerStarted
-			if req.Model == "reviewer" {
-				firstReviewer.Do(func() { close(reviewerStarted) })
+			// Hold review-a until review-b returns. The estimator waits for
+			// review-a to reach the model before it can release review-b.
+			var wait <-chan struct{}
+			switch inputs[0] {
+			case "review rollout":
+				assert.Equal(t, "reviewer", req.Model)
+				assert.NotContains(t, body.String(), "review rollback")
+				close(rolloutStarted)
+				wait = rollbackReturned
+			case "review rollback":
+				assert.Equal(t, "reviewer", req.Model)
+				assert.NotContains(t, body.String(), "review rollout")
 				wait = estimateReturned
+			case "estimate downtime":
+				assert.Equal(t, "estimator", req.Model)
+				wait = rolloutStarted
+			default:
+				t.Errorf("unexpected child request: %q", inputs[0])
+				http.Error(w, "unexpected child request", http.StatusBadRequest)
+				return
 			}
 			select {
 			case <-wait:
 			case <-ctx.Done():
-				t.Error("reviewer and estimator did not run concurrently")
+				t.Errorf("parallel delegation stalled on %q", inputs[0])
+				return
+			}
+			if inputs[0] == "review rollback" && rollbackStatus != http.StatusOK {
+				http.Error(w, `{"error":{"message":"rollback review failed"}}`, rollbackStatus)
 				return
 			}
 		case "parent-model":
 			assert.Subset(t, names, []string{"reviewer", "estimator", "ask_user"})
 			if req.Messages[len(req.Messages)-1].Role == "tool" {
-				results := map[string]string{}
+				mu.Lock()
 				for _, m := range req.Messages {
 					if m.Role == "tool" {
+						assert.NotContains(t, results, m.ToolCallID)
 						results[m.ToolCallID] = fmt.Sprint(m.Content)
 					}
 				}
-				assert.Equal(t, map[string]string{"review-a": "add a readiness check", "review-b": "keep the old release", "estimate": "two minutes"}, results)
+				mu.Unlock()
 			}
 		}
 		r.Body = io.NopCloser(&body)
 		provider.Handle(w, r)
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	config := modeConfig(server.URL, configv1.ADKAgentMode_ADK_AGENT_MODE_AS_TOOL)
 	reviewer := config.Agent.SubAgents[0]
 	reviewer.Model = openAIModel(server.URL, "reviewer")
@@ -213,12 +259,15 @@ func TestParentContinuesAfterParallelDelegation(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, root.SubAgents())
 	sessions := adksession.InMemoryService()
-	// Release the reviewer only after the estimator tool has returned to the parent.
+	// The merged responses follow call order, so observe completion here.
 	observer, err := plugin.New(plugin.Config{
-		Name: "observe-estimate",
-		AfterToolCallback: func(_ adkagent.Context, completed tool.Tool, _, _ map[string]any, _ error) (map[string]any, error) {
-			if completed.Name() == "estimator" {
+		Name: "observe-delegation",
+		AfterToolCallback: func(ctx adkagent.Context, _ tool.Tool, _, _ map[string]any, _ error) (map[string]any, error) {
+			switch ctx.FunctionCallID() {
+			case "estimate":
 				close(estimateReturned)
+			case "review-b":
+				close(rollbackReturned)
 			}
 			return nil, nil
 		},
@@ -249,6 +298,7 @@ func TestParentContinuesAfterParallelDelegation(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.ElementsMatch(t, []string{"review rollout", "review rollback", "estimate downtime"}, tasks)
+	return results
 }
 
 func TestCalledSubagentPropagatesCallerToMCP(t *testing.T) {

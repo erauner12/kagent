@@ -75,15 +75,12 @@ type MCPToolBinding struct {
 type SubAgentMode string
 
 const (
-	// SubAgentModeHandoff hands the conversation to the subagent in the
-	// parent's Session. The parent transfers control and the subagent answers in
-	// the same history. It is the default.
+	// SubAgentModeHandoff preserves the harness default. Go ADK transfers
+	// control in the parent session. CLI harnesses use native delegation.
 	SubAgentModeHandoff SubAgentMode = "Handoff"
-	// SubAgentModeAsTool calls the subagent as a tool in an ADK session of its
-	// own, seeded with a copy of the parent's state. The subagent never sees the
-	// parent's history, parallel calls cannot interfere, its state writes are not
-	// copied back, and it cannot pause for human input, so its MCP tools cannot
-	// require approval. An MCP URL elicitation fails the call.
+	// SubAgentModeAsTool lets the parent receive a result or failure for each
+	// invocation in a fresh conversation. CLI parents must use a foreground
+	// call or wait for a fresh thread. Calls can share files and credentials.
 	SubAgentModeAsTool SubAgentMode = "AsTool"
 )
 
@@ -100,11 +97,12 @@ type SubAgentToolBinding struct {
 	// +kubebuilder:validation:XValidation:rule="has(self.name) && self.name != ''",message="templateRef.name must not be empty"
 	// +required
 	TemplateRef *corev1.LocalObjectReference `json:"templateRef"`
-	// Mode selects how the parent runs the subagent. Omitting it selects Handoff.
-	// AsTool returns each call's result to the parent from a fresh in-memory ADK
-	// session in the same Actor. An MCP request for URL elicitation fails the
-	// call. The Go ADK implements this mode. BYO images
-	// must implement the binding themselves.
+	// Mode defaults to Handoff, preserving the harness's native behavior.
+	// AsTool lets the parent continue after a call in a fresh conversation.
+	// Go ADK copies parent state into an in-memory session and cannot pause
+	// for human input. Claude and Codex require a prompt-only child with no
+	// tools, skills or plugins. The parent must use a foreground call or wait
+	// for a new thread. BYO images implement the mode themselves.
 	// +optional
 	Mode SubAgentMode `json:"mode,omitempty"`
 
