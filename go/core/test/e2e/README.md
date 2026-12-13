@@ -300,6 +300,11 @@ reachable IPv4 address. Its Service and EndpointSlice route to the receiver.
 `TestMCPInteraction` starts `mockmcp` on the same reachable host, registers it
 as a `RemoteMCPServer`, and verifies an actual `tools/call` request.
 
+`TestE2ECodexSharedAttribution` runs separately from the generic interaction
+fixture. It uses the native thread IDs returned at runtime to script Codex
+waits with `mode` omitted. It checks single, overlapping and failed reviews
+through the stored A2A task while keeping the parent's final answer fixed.
+
 `TestSessionContextCompaction` clones the `kagent` Harness into one whose
 `spec.kagent.compaction` fires a sliding window after two turns, with a
 dedicated summarizer `ModelConfig` pointing at the same mock LLM behind a
