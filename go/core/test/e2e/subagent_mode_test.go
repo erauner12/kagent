@@ -19,10 +19,8 @@ import (
 )
 
 // TestSubAgentModeValidation covers the controller's judgment of an AsTool
-// subagent before any runtime exists. An AsTool subagent runs as a tool in a
-// session of its own, so a runtime that cannot do that, and a subagent that
-// needs a person to approve a tool call, are both rejected with
-// Compatible=False. Neither case starts an Actor.
+// subagent before any runtime exists. Unsupported child resources and human
+// approvals result in Compatible=False without starting an Actor.
 func TestSubAgentModeValidation(t *testing.T) {
 	t.Parallel()
 	interactionTarget(t) // skips without a cluster
@@ -33,9 +31,14 @@ func TestSubAgentModeValidation(t *testing.T) {
 		want            string
 	}{
 		{
-			name:    "Given a Codex Harness, when an Agent binds an AsTool subagent, assert that the Agent is incompatible",
+			name:    "Given a Codex Harness, when an AsTool subagent declares an MCP tool, assert that the Agent is incompatible",
 			harness: codexE2EHarness,
-			want:    `subagent "reviewer" uses AsTool mode, which Harness runtime "codex" does not support`,
+			want:    `subagent "reviewer" uses AsTool mode, which requires a prompt-only template on "codex"`,
+		},
+		{
+			name:    "Given a Claude Harness, when an AsTool subagent declares an MCP tool, assert that the Agent is incompatible",
+			harness: claudeE2EHarness,
+			want:    `subagent "reviewer" uses AsTool mode, which requires a prompt-only template on "claude"`,
 		},
 		{
 			name:    "Given a kagent Harness, when an Agent binds an AsTool subagent whose MCP server requires approval, assert that the Agent is incompatible",
