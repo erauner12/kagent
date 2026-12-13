@@ -414,11 +414,12 @@ spec:
                           type: string
                         mode:
                           description: |-
-                            Mode selects how the parent runs the subagent. Omitting it selects Handoff.
-                            AsTool returns each call's result to the parent from a fresh in-memory ADK
-                            session in the same Actor. An MCP request for URL elicitation fails the
-                            call. The Go ADK implements this mode. BYO images
-                            must implement the binding themselves.
+                            Mode defaults to Handoff, preserving the harness's native behavior.
+                            AsTool lets the parent continue after a call in a fresh conversation.
+                            Go ADK copies parent state into an in-memory session and cannot pause
+                            for human input. Claude and Codex require a prompt-only child with no
+                            tools, skills or plugins. The parent must use a foreground call or wait
+                            for a new thread. BYO images implement the mode themselves.
                           enum:
                           - Handoff
                           - AsTool
