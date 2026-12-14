@@ -10,6 +10,10 @@ import "time"
 // two in sync, and the config maximum (25m) below workloadGracePeriod.
 const DefaultRuntimeDrainTimeout = 20 * time.Minute
 
+// ADKDisableWorkspaceTools is a Go ADK process setting supplied by the Harness.
+var ADKDisableWorkspaceTools = RegisterBoolVar("KAGENT_ADK_DISABLE_WORKSPACE_TOOLS", false,
+	"Omit the built-in workspace file and shell tools for the Go ADK agent and its subagents.", ComponentAgentRuntime)
+
 // Transitional runtime settings. The controller passes these to agent runtimes
 // as environment variables rather than typed runtime config fields, because
 // runtime images built before they existed reject unknown config fields, and

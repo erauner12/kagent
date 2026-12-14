@@ -89,14 +89,22 @@ func createGoogleADKAgent(ctx context.Context, agentConfig *configv1.ADKAgentCon
 	toolsets := mcp.CreateToolsets(ctx, agentConfig.HttpTools, agentConfig.SseTools, agentConfig.StdioTools, propagateToken, dynamicHeaderProvider)
 	skillsDirectory := agentConfig.SkillsDirectory
 	builtinTools := runtime.GetBuiltinTools()
-	executionTools, err := tools.NewBuiltinTools(tools.BuiltinToolsConfig{
-		SkillsDirectory: skillsDirectory, BashVenvPath: builtinTools.GetBashVenvPath(),
-		DisableFileSearch: builtinTools.GetDisableFileSearch(), DisableBash: builtinTools.GetDisableBash(),
-	})
+	disableWorkspace, _, err := env.ADKDisableWorkspaceTools.LookupWithError()
 	if err != nil {
-		return nil, fmt.Errorf("failed to create built-in tools: %w", err)
+		return nil, err
 	}
-	extraTools = append(extraTools, executionTools...)
+	if disableWorkspace {
+		log.InfoContext(ctx, "workspace tools disabled", "agent", agentName)
+	} else {
+		executionTools, err := tools.NewBuiltinTools(tools.BuiltinToolsConfig{
+			SkillsDirectory: skillsDirectory, BashVenvPath: builtinTools.GetBashVenvPath(),
+			DisableFileSearch: builtinTools.GetDisableFileSearch(), DisableBash: builtinTools.GetDisableBash(),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to create built-in tools: %w", err)
+		}
+		extraTools = append(extraTools, executionTools...)
+	}
 	if skillsDirectory != "" {
 		skillsSource := skill.NewFileSystemSource(os.DirFS(skillsDirectory))
 		skills, err := skillsSource.ListFrontmatters(ctx)
