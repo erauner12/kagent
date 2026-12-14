@@ -3,22 +3,72 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	adkagent "google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/model"
+	"google.golang.org/adk/v2/plugin"
 	"google.golang.org/adk/v2/runner"
 	adksession "google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 
 	configv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/config/v1"
 )
+
+func TestInvalidWorkspaceToolSetting(t *testing.T) {
+	// Given an invalid opt-out, when the workload starts, assert that it
+	// rejects the setting instead of silently enabling file access.
+	t.Setenv("KAGENT_ADK_DISABLE_WORKSPACE_TOOLS", "invalid")
+	config := modeConfig("http://127.0.0.1:1", configv1.ADKAgentMode_ADK_AGENT_MODE_AS_TOOL)
+	_, err := CreateGoogleADKAgent(t.Context(), config, "parent", nil)
+	require.ErrorContains(t, err, "KAGENT_ADK_DISABLE_WORKSPACE_TOOLS")
+}
+
+func TestDisabledWorkspaceTools(t *testing.T) {
+	// Given a workload without workspace tools, when its parent delegates an
+	// identity check, assert that the child can still invoke MCP.
+	t.Setenv("OPENAI_API_KEY", "test-key")
+	t.Setenv("KAGENT_ADK_DISABLE_WORKSPACE_TOOLS", "true")
+	endpoint, received := startIdentityMCP(t)
+	config := modeConfig(startMock(t, "testdata/mock_subagent_identity.json")+"/v1", configv1.ADKAgentMode_ADK_AGENT_MODE_AS_TOOL)
+	config.Agent.SkillsDirectory = installedSkill(t)
+	config.Agent.SubAgents[0].HttpTools = []*configv1.ADKHTTPMCPServerConfig{{Params: &configv1.ADKHTTPConnectionParams{Url: endpoint}}}
+	root, err := CreateGoogleADKAgent(t.Context(), config, "parent", nil)
+	require.NoError(t, err)
+	var mu sync.Mutex
+	tools := map[string][]string{}
+	observer, err := plugin.New(plugin.Config{
+		Name: "observe-tools",
+		BeforeModelCallback: func(ctx adkagent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			tools[ctx.AgentName()] = slices.Collect(maps.Keys(req.Tools))
+			return nil, nil
+		},
+	})
+	require.NoError(t, err)
+	runParent(t, t.Context(), root, "delegate identity check", observer)
+	require.Len(t, received, 1)
+	require.ElementsMatch(t, []string{"ask_user", "reviewer", "load_skill", "load_skill_resource", "list_skills"}, tools["parent"])
+	require.ElementsMatch(t, []string{"identity"}, tools["reviewer"])
+}
+
+func installedSkill(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "demo"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "demo", "SKILL.md"), []byte("---\nname: demo\ndescription: Demo skill.\n---\nRead files.\n"), 0644))
+	return dir
+}
 
 // Exercise the runtime configuration through agent construction and the runner,
 // inspecting the tools actually advertised to the model for each agent.
@@ -56,12 +106,11 @@ func TestBuiltinToolsIndependentOfSkills(t *testing.T) {
 					t.Cleanup(server.Close)
 
 					var skillsDir string
-					if skillsMode != "none" {
+					if skillsMode == "empty" {
 						skillsDir = t.TempDir()
 					}
 					if skillsMode == "installed" {
-						require.NoError(t, os.Mkdir(filepath.Join(skillsDir, "demo"), 0755))
-						require.NoError(t, os.WriteFile(filepath.Join(skillsDir, "demo", "SKILL.md"), []byte("---\nname: demo\ndescription: Demo skill.\n---\nRead files.\n"), 0644))
+						skillsDir = installedSkill(t)
 					}
 
 					model := &configv1.ADKModelConfig{Model: "gpt-4o", Provider: &configv1.ADKModelConfig_Openai{Openai: &configv1.ADKOpenAI{BaseUrl: server.URL}}}
