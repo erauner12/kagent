@@ -43,13 +43,23 @@ func (c *ChildContract) Schema() map[string]any { return c.schema }
 // Validate checks a single original JSON object, including duplicate names
 // at every depth, before a lossy map conversion can hide an invalid answer.
 func (c *ChildContract) Validate(raw string) error {
-	if !utf8.ValidString(raw) {
-		return ErrInvalidChildOutput
-	}
-	var value map[string]any
-	duplicates, err := kjson.UnmarshalStrict([]byte(raw), &value, kjson.DisallowDuplicateFields)
-	if err != nil || len(duplicates) != 0 || value == nil || c.resolved.Validate(value) != nil {
+	value, err := DecodeChildObject(raw)
+	if err != nil || c.resolved.Validate(value) != nil {
 		return ErrInvalidChildOutput
 	}
 	return nil
+}
+
+// DecodeChildObject checks the wire format of both final answers and ordinary
+// tool arguments. Invalid arguments must never turn into a zero-argument call.
+func DecodeChildObject(raw string) (map[string]any, error) {
+	if !utf8.ValidString(raw) {
+		return nil, ErrInvalidChildOutput
+	}
+	var value map[string]any
+	duplicates, err := kjson.UnmarshalStrict([]byte(raw), &value, kjson.DisallowDuplicateFields)
+	if err != nil || len(duplicates) != 0 || value == nil {
+		return nil, ErrInvalidChildOutput
+	}
+	return value, nil
 }
