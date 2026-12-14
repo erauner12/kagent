@@ -21,7 +21,7 @@ const childSchema = `{"type":"object","properties":{"answer":{"type":"string","e
 func TestChildFinalAnswer(t *testing.T) {
 	const answer = `{"answer":"blue"}`
 	for _, stream := range []bool{false, true} {
-		t.Run(fmt.Sprintf("Given stream=%t, when a child finishes with a tool, assert that only the checked JSON comes back", stream), func(t *testing.T) {
+		t.Run(fmt.Sprintf("Given stream=%t, when a child sends prose with its final call, assert that only the checked arguments come back", stream), func(t *testing.T) {
 			serve := func(w http.ResponseWriter, r *http.Request) {
 				var request struct {
 					Format json.RawMessage `json:"response_format"`
@@ -45,7 +45,9 @@ func TestChildFinalAnswer(t *testing.T) {
 				assert.Equal(t, new(true), last.Strict)
 				if stream {
 					w.Header().Set("Content-Type", "text/event-stream")
-					_, _ = io.WriteString(w, `data: {"id":"child","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"end","type":"function","function":{"name":"set_model_response","arguments":"{\"answer\":"}}]}}]}
+					_, _ = io.WriteString(w, `data: {"id":"child","choices":[{"index":0,"delta":{"content":"I think it is red."}}]}
+
+data: {"id":"child","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"end","type":"function","function":{"name":"set_model_response","arguments":"{\"answer\":"}}]}}]}
 
 data: {"id":"child","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"blue\"}"}}]},"finish_reason":"tool_calls"}]}
 
@@ -57,7 +59,7 @@ data: [DONE]
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprintf(w, `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"tool_calls":[%s]}}],"usage":{"completion_tokens":4}}`, testFunction("end", "set_model_response", answer))
+				_, _ = fmt.Fprintf(w, `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"content":"I think it is red.","tool_calls":[%s]}}],"usage":{"completion_tokens":4}}`, testFunction("end", "set_model_response", answer))
 			}
 			reply, err := requestChild(t, serve, stream, "read")
 			require.NoError(t, err)
@@ -100,6 +102,10 @@ func TestChildRejectsAmbiguousAnswers(t *testing.T) {
 	calls := func(tools string) string {
 		return `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"tool_calls":[` + tools + `]}}]}`
 	}
+	withProse := func(field, tools string) string {
+		return `{"choices":[{"index":0,"finish_reason":"tool_calls","` + field + `":{"content":"The answer is blue.","tool_calls":[` + tools + `]}}]}`
+	}
+	invalid := testFunction("end", "set_model_response", `{"answer":"secret"}`)
 	for _, tc := range []struct {
 		name, body string
 		stream     bool
@@ -112,6 +118,10 @@ func TestChildRejectsAmbiguousAnswers(t *testing.T) {
 		{"array evidence arguments", calls(testFunction("read", "read", "[]")), false},
 		{"duplicate evidence arguments", calls(testFunction("read", "read", `{"q":"secret","q":"other"}`)), false},
 		{"mixed evidence and final calls", calls(evidence + "," + final), false},
+		{"prose and mixed calls", withProse("message", final+","+evidence), false},
+		{"streamed prose and mixed calls", withProse("delta", final+`,{"index":1,"type":"function","id":"lookup","function":{"name":"read","arguments":"{}"}}`), true},
+		{"prose with invalid arguments", withProse("message", invalid), false},
+		{"streamed prose with invalid arguments", withProse("delta", invalid), true},
 		{"two final calls", calls(final + "," + testFunction("again", "set_model_response", `{"answer":"blue"}`)), false},
 		{"duplicate arguments", calls(testFunction("end", "set_model_response", `{"answer":"secret","answer":"blue"}`)), false},
 		{"invalid enum", calls(testFunction("end", "set_model_response", `{"answer":"secret"}`)), false},

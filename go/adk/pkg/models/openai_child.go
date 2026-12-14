@@ -88,9 +88,11 @@ func (m *OpenAIModel) childCompletion(ctx context.Context, params openai.ChatCom
 			}
 			ids[call.ID] = true
 			if call.Function.Name == childAnswerTool {
-				if len(msg.ToolCalls) != 1 || strings.TrimSpace(msg.Content) != "" {
+				if len(msg.ToolCalls) != 1 {
 					return nil, outputschema.ErrInvalidChildOutput
 				}
+				// Only the arguments supply the answer. Discard accompanying
+				// assistant text just as we do for evidence calls.
 				return m.childAnswer(call.Function.Arguments, completion.Usage)
 			}
 			args, err := outputschema.DecodeChildObject(call.Function.Arguments)

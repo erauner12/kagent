@@ -103,9 +103,10 @@ Handoff ignores child schemas. A child without a schema keeps its usual behavior
 The adapter offers the reserved function `set_model_response` alongside the
 child's tools. It supplies the canonical schema and strict flag on that function
 and omits `response_format` so the model can request evidence. The function
-must be the only call in the final turn. The adapter consumes its arguments
-directly, without a second model turn. A direct JSON answer must pass the
-same checks. A conflicting tool name fails the invocation.
+must be the only call in the final turn. The adapter discards accompanying
+assistant text and checks the function arguments without a second model turn.
+A direct JSON answer must pass the same checks. A conflicting tool name fails
+the invocation.
 
 The parent receives the checked JSON as text. In the A2A task, the result
 retains the original binding name and call ID in the tool activity.
