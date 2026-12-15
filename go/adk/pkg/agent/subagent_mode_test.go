@@ -251,8 +251,8 @@ func TestParentContinuesAfterParallelDelegation(t *testing.T) {
 	require.ElementsMatch(t, []string{"review rollout", "review rollback", "estimate downtime"}, tasks)
 }
 
-func TestCalledSubagentPropagatesCallerToMCP(t *testing.T) {
-	t.Setenv("OPENAI_API_KEY", "test-key")
+func startIdentityMCP(t *testing.T) (string, <-chan string) {
+	t.Helper()
 	received := make(chan string, 1)
 	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "identity", Version: "1"}, &mcpsdk.ServerOptions{SupportedProtocolVersions: []string{"2025-11-25"}})
 	mcpsdk.AddTool(server, &mcpsdk.Tool{Name: "identity"}, func(_ context.Context, req *mcpsdk.CallToolRequest, _ struct{}) (*mcpsdk.CallToolResult, string, error) {
@@ -267,12 +267,18 @@ func TestCalledSubagentPropagatesCallerToMCP(t *testing.T) {
 		}
 		handler.ServeHTTP(w, r)
 	}))
-	defer endpoint.Close()
-	defer endpoint.CloseClientConnections()
+	t.Cleanup(endpoint.Close)
+	t.Cleanup(endpoint.CloseClientConnections)
+	return endpoint.URL, received
+}
+
+func TestCalledSubagentPropagatesCallerToMCP(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "test-key")
+	endpoint, received := startIdentityMCP(t)
 	url := startMock(t, "testdata/mock_subagent_identity.json") + "/v1"
 	config := modeConfig(url, configv1.ADKAgentMode_ADK_AGENT_MODE_AS_TOOL)
 	config.Runtime = &configv1.ADKRuntimeConfig{TokenPropagation: &configv1.TokenPropagationConfig{Enabled: true}}
-	config.Agent.SubAgents[0].HttpTools = []*configv1.ADKHTTPMCPServerConfig{{Params: &configv1.ADKHTTPConnectionParams{Url: endpoint.URL}}}
+	config.Agent.SubAgents[0].HttpTools = []*configv1.ADKHTTPMCPServerConfig{{Params: &configv1.ADKHTTPConnectionParams{Url: endpoint}}}
 	var warnings bytes.Buffer
 	propagation := sts.NewTokenPropagationPlugin(nil, slog.New(slog.NewTextHandler(&warnings, &slog.HandlerOptions{Level: slog.LevelWarn})), nil, nil)
 	root, err := CreateGoogleADKAgent(t.Context(), config, "parent", propagation)
