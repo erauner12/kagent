@@ -369,6 +369,12 @@ defaults to `false`; for controller-managed runtimes, use
 See [Configuring built-in questions](human-in-the-loop.md#configuring-built-in-questions)
 for scope and limitations.
 
+In this Go ADK prototype, a dedicated Harness can set
+`KAGENT_ADK_DISABLE_WORKSPACE_TOOLS` to `"true"` in `spec.env` to omit all six
+workspace tools for the root and its subagents. The default is `false`.
+MCP, delegated agents, skills and the question tool retain their existing
+settings. Other tools can still access files if their implementations allow it.
+
 Python integrations load this document with `KAgentConfig.from_file()` or receive
 an explicit generated `RuntimeConfig`. Python ADK loads the full document with
 `parse_config()` and constructs the SDK agent with `create_agent()`.
