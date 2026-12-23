@@ -40,21 +40,65 @@ func TestCompileAgentDeliversSubAgentMode(t *testing.T) {
 	}
 }
 
+func TestNativeSubAgentMode(t *testing.T) {
+	for _, kind := range []string{"codex", "claude"} {
+		t.Run("Given a "+kind+" Harness, when a prompt-only reviewer selects AsTool, assert that native delegation is preserved", func(t *testing.T) {
+			harness := modeHarness(kind)
+			model := modelConfig()
+			model.Spec.APIKeySecret, model.Spec.APIKeySecretKey = "model-auth", "api-key"
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "model-auth"}, Data: map[string][]byte{"api-key": []byte("test")}}
+			if kind == "claude" {
+				model.Spec.Provider, model.Spec.Model = v1alpha3.ModelProviderAnthropic, "claude-sonnet-4-5"
+			} else {
+				model.Spec.OpenAI = &v1alpha3.OpenAIConfig{APIFormat: new(v1alpha3.OpenAIAPIFormatResponses)}
+			}
+			compile := func(mode v1alpha3.SubAgentMode) *translator.CompileResult {
+				t.Helper()
+				root, reviewer, drafter := modeTemplates(mode, false)
+				reviewer.Spec.Tools = nil
+				result, err := compiler(t, model, secret, reviewer, drafter, harness).CompileAgent(t.Context(), inlineAgent(harness, root))
+				require.NoError(t, err)
+				return result
+			}
+
+			omitted := compile("")
+			require.JSONEq(t, string(omitted.ConfigJSON), string(compile(v1alpha3.SubAgentModeHandoff).ConfigJSON))
+			called := compile(v1alpha3.SubAgentModeAsTool)
+			require.JSONEq(t, string(omitted.ConfigJSON), string(called.ConfigJSON))
+			require.Contains(t, string(called.ConfigJSON), "reviewer")
+		})
+
+		for _, resource := range []string{"MCP", "subagent", "skill", "plugin"} {
+			t.Run("Given a "+kind+" Harness, when an AsTool reviewer declares a "+resource+", assert that compilation is rejected", func(t *testing.T) {
+				harness := modeHarness(kind)
+				root, reviewer, drafter := modeTemplates(v1alpha3.SubAgentModeAsTool, false)
+				servers := remoteMCPServer("search", "https://search.example.com/mcp")
+				want := "requires a prompt-only template"
+				switch resource {
+				case "subagent":
+					want = "consecutive Shared"
+					reviewer.Spec.Tools = root.Spec.Tools[1:]
+					root.Spec.Tools = root.Spec.Tools[:1]
+				case "skill":
+					reviewer.Spec.Tools = nil
+					reviewer.Spec.Skills = []v1alpha3.AgentTemplateSkill{{Name: "skill"}}
+				case "plugin":
+					reviewer.Spec.Tools = nil
+					reviewer.Spec.Plugins = []v1alpha3.PluginBundle{{Skills: []string{"skill"}}}
+				}
+
+				_, err := compiler(t, modelConfig(), reviewer, drafter, harness, servers).CompileAgent(t.Context(), inlineAgent(harness, root))
+
+				var validation *translator.ValidationError
+				require.ErrorAs(t, err, &validation)
+				require.ErrorContains(t, err, want)
+			})
+		}
+	}
+}
+
 func TestCompileAgentRejectsAsToolSubAgent(t *testing.T) {
 	servers := remoteMCPServer("search", "https://search.example.com/mcp")
-	for _, kind := range []string{"codex", "claude"} {
-		t.Run("Given a "+kind+" Harness, when a subagent binding selects AsTool, assert that compilation is rejected", func(t *testing.T) {
-			harness := modeHarness(kind)
-			root, reviewer, drafter := modeTemplates(v1alpha3.SubAgentModeAsTool, false)
-
-			_, err := compiler(t, modelConfig(), reviewer, drafter, harness, servers).CompileAgent(t.Context(), inlineAgent(harness, root))
-
-			var validation *translator.ValidationError
-			require.ErrorAs(t, err, &validation)
-			require.ErrorContains(t, err, `subagent "reviewer" uses AsTool mode, which Harness runtime "`+kind+`" does not support`)
-		})
-	}
-
 	scenarios := []struct {
 		name            string
 		mode            v1alpha3.SubAgentMode
