@@ -44,6 +44,11 @@ func EnsureHITLExtension(card *a2atype.AgentCard) {
 	ensureExtension(card, apia2a.HITLExtension())
 }
 
+// EnsureSteeringExtension advertises optional active-run corrections.
+func EnsureSteeringExtension(card *a2atype.AgentCard) {
+	ensureExtension(card, apia2a.SteeringExtension())
+}
+
 // EnsureUsageExtension declares the optional usage extension on the card. The
 // executor emits usage for every agent, so the declaration is unconditional too.
 func EnsureUsageExtension(card *a2atype.AgentCard) {
