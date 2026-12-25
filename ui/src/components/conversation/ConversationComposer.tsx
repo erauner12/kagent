@@ -2,8 +2,9 @@ import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref, type 
 import { Button, Input, Space, Tooltip } from "antd";
 import type { TextAreaRef } from "antd/es/input/TextArea";
 import { useTheme } from "@emotion/react";
-import { ListPlus, Mic, Paperclip, Save, Send, Square } from "lucide-react";
+import { Compass, ListPlus, Mic, Paperclip, Save, Send, Square } from "lucide-react";
 import type { ConversationController } from "@/api";
+import { STEERING_MAX_BYTES } from "@/api/conversation/types";
 import { ACCEPTED_FILES, LinkFile, mediaTypeOf, stageFiles, textLinks } from "@/api/conversation/attachments";
 import { randomId } from "@/api/randomId";
 import { visuallyHidden } from "@/theme/visuallyHidden";
@@ -31,6 +32,13 @@ export type ConversationComposerHandle = {
 const NARROW_WIDTH = 448;
 // Fits "Send" and "Queue" with their icons.
 const SEND_SLOT_WIDTH = 96;
+const CORRECTION_STATUS = {
+  sending: "Sending correction…",
+  accepted: "Correction accepted",
+  not_accepted: "Correction declined. Nothing was queued.",
+  failed: "Correction failed. Nothing was queued.",
+  unknown: "Correction status unknown. Check the reply before resending.",
+};
 const NO_HISTORY: readonly string[] = [];
 
 const RUNTIME_NAME: Record<string, string> = { codex: "Codex", claude: "Claude", byo: "a custom image" };
@@ -75,6 +83,9 @@ function useNarrow(ref: RefObject<HTMLElement | null>): boolean {
  */
 export function ConversationComposer({
   send,
+  steer,
+  steeringOutcome,
+  acceptedCorrection,
   isStreaming = false,
   onCancel,
   onCheckpoint,
@@ -96,6 +107,9 @@ export function ConversationComposer({
   /** This conversation's sent messages, newest first, for ArrowUp/ArrowDown. */
   history?: readonly string[];
   send: (text: string, files: File[]) => Promise<void>;
+  steer?: ConversationController["steer"];
+  steeringOutcome?: ConversationController["steeringOutcome"];
+  acceptedCorrection?: string;
   enqueue?: (text: string, files: File[]) => boolean;
   onRestoreQueuedMessages?: () => { text: string; files: File[] } | undefined;
   isStreaming?: boolean;
@@ -276,9 +290,25 @@ export function ConversationComposer({
     restore: restoreDraft,
   }));
 
+  const steering = steeringOutcome === "sending";
+  const correctionTooLong = !!steer && new TextEncoder().encode(draft.trim()).length > STEERING_MAX_BYTES;
+  async function steerNow() {
+    if (!steer || steering || !draft.trim() || files.length || correctionTooLong) return;
+    dictation.abort();
+    inputRef.current?.focus();
+    // The reader may already be typing the next message when the receipt arrives.
+    if (await steer(draft.trim()) && draftRef.current === draft) {
+      endBrowsing();
+      editsRef.current.clear();
+      draftRef.current = "";
+      setDraft("");
+      setStacked(false);
+    }
+  }
+
   async function submit() {
     const text = draft.trim();
-    if ((!text && !files.length) || disabled || loading) return;
+    if ((!text && !files.length) || disabled || loading || steering) return;
     const sendFiles = canAttach ? [...files, ...textLinks(text).map((url) => new LinkFile(url))] : files;
     endBrowsing();
     editsRef.current.clear();
@@ -344,6 +374,18 @@ export function ConversationComposer({
     >
       {loading ? <span css={visuallyHidden}>Loading</span> : null}
       <WindowFileDrop enabled={!!canAttach && !disabled} onFiles={addFiles} />
+      {steeringOutcome ? (
+        <div role="status" data-testid="conversation-steering-status" css={{
+          fontSize: 13,
+          overflowWrap: "anywhere",
+          maxHeight: "4.5em",
+          overflowY: "auto",
+          color: steeringOutcome === "accepted" ? theme.color.successText :
+            steering ? theme.color.textMuted : theme.color.warningText,
+        }}>
+          {CORRECTION_STATUS[steeringOutcome]}{acceptedCorrection && <> · <q>{acceptedCorrection}</q></>}
+        </div>
+      ) : null}
       {files.length ? (
         <div
           ref={stagedRef}
@@ -604,6 +646,22 @@ export function ConversationComposer({
               />
             </Tooltip>
           ) : null}
+          {isStreaming && steer && !disabled ? (
+            <Tooltip title={files.length ? "Remove attachments to steer with text only." :
+              correctionTooLong ? `Corrections can be up to ${STEERING_MAX_BYTES} bytes.` :
+                "Correct this task while it runs. Enter still queues a follow-up."}>
+              <Button
+                data-testid="conversation-steer"
+                aria-label="Steer now"
+                icon={<Compass size={14} />}
+                loading={steering}
+                disabled={loading || steering || !draft.trim() || !!files.length || correctionTooLong}
+                onClick={() => void steerNow()}
+              >
+                {narrow ? null : "Steer now"}
+              </Button>
+            </Tooltip>
+          ) : null}
           {/* Icon only when narrow, so every button fits on one row; the tooltip names it then.
               Send and Queue share one slot with a fixed minimum width, so neither shifts the row. */}
           {isStreaming && enqueue ? (
@@ -613,7 +671,7 @@ export function ConversationComposer({
                 data-testid="conversation-queue"
                 aria-label="Queue"
                 icon={<ListPlus size={14} />}
-                disabled={disabled || loading || (draft.trim() === "" && files.length === 0)}
+                disabled={disabled || loading || steering || (draft.trim() === "" && files.length === 0)}
                 css={{ minWidth: narrow ? undefined : SEND_SLOT_WIDTH, "&:disabled": { opacity: 1 } }}
                 onClick={() => {
                   inputRef.current?.focus();
@@ -630,7 +688,7 @@ export function ConversationComposer({
                 data-testid="conversation-send"
                 aria-label="Send"
                 icon={<Send size={14} />}
-                disabled={disabled || loading || holdSend || isStreaming || (draft.trim() === "" && files.length === 0)}
+                disabled={disabled || loading || steering || holdSend || isStreaming || (draft.trim() === "" && files.length === 0)}
                 // Opaque for the same reason as the box: a faded primary button reads as a
                 // page still settling rather than a control waiting for input.
                 css={{ minWidth: narrow ? undefined : SEND_SLOT_WIDTH, "&:disabled": { opacity: 1 } }}

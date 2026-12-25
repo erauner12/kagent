@@ -38,7 +38,7 @@
  * flight when the reader pressed stop.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getConversationClient } from "../conversation";
 import { runtimeConfig } from "../runtimeConfig";
 import { randomId } from "../randomId";
@@ -69,6 +69,8 @@ import type {
   ConversationMessage,
   ConversationPart,
   ConversationTurnState,
+  SteeringOutcome,
+  SteeringReceipt,
 } from "../conversation/types";
 
 /** What the conversation is doing, from the UI's point of view. */
@@ -118,6 +120,10 @@ export interface ConversationController {
    */
   pendingQuestion?: PendingRequest;
   send: (text: string, files?: readonly File[]) => Promise<void>;
+  /** Offered only for a live run. True means the adapter accepted the correction. */
+  steer?: (text: string) => Promise<boolean>;
+  steeringOutcome?: SteeringOutcome | "sending";
+  acceptedCorrection?: string;
   /**
    * Sends a queued message and reports server acceptance as soon as its task is named.
    * A resend with the same `messageId` is deduped by the gateway if an earlier attempt landed.
@@ -176,6 +182,16 @@ interface ConversationSend {
 
 type ParkedRequest = { key: string; request: PendingRequest };
 
+interface Correction {
+  key: string;
+  taskId: string;
+  runId: string;
+  correctionId: string;
+  text: string;
+  outcome: SteeringOutcome;
+  pending: boolean;
+}
+
 const NO_MESSAGES: ConversationMessage[] = [];
 
 export function useConversation(conversation: ConversationRef | undefined): ConversationController {
@@ -185,6 +201,18 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
 
   const [transcript, setTranscript] = useState<Transcript | null>(null);
   const [turn, setTurn] = useState<TurnState>(IDLE_TURN);
+  const [correction, setCorrection] = useState<Correction>();
+  const correctionRef = useRef<Correction | undefined>(undefined);
+  // The stream and the unary response can arrive in either order. A known
+  // delivery failure supersedes acceptance, even if the reply arrives last.
+  function recordOutcome(taskId: string | undefined, receipt: Pick<SteeringReceipt, "correctionId" | "runId">, outcome: SteeringOutcome, replied = false) {
+    const current = correctionRef.current;
+    if (!current || current.taskId !== taskId || current.runId !== receipt.runId ||
+      current.correctionId !== receipt.correctionId) return;
+    const known = current.outcome === "unknown" || outcome === "failed" ? outcome : current.outcome;
+    correctionRef.current = { ...current, outcome: known, pending: current.pending && !replied };
+    setCorrection(correctionRef.current);
+  }
   /*
    * The question the conversation is holding, tagged with whose it is.
    *
@@ -248,6 +276,8 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
 
       const controller = new AbortController();
       abortRef.current = controller;
+      correctionRef.current = undefined;
+      setCorrection(undefined);
       // A re-attach is recorded too, so Retry re-attaches to that task rather than resending an older message.
       lastSentRef.current = { key, send, answering, messageId };
 
@@ -403,7 +433,7 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
               );
               dispatch({ type: "content" });
               break;
-            case "status":
+            case "status": {
               if (event.taskId) {
                 taskRef.current = event.taskId;
                 if (!named) {
@@ -423,8 +453,11 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
                 setPending({ key, request: asked });
               }
               if (event.state === "failed") serverFailed = true;
-              dispatch({ type: "status", state: event.state, taskId: event.taskId });
+              const latest = event.steering?.latest;
+              if (latest) recordOutcome(event.taskId, latest, latest.outcome);
+              dispatch({ type: "status", state: event.state, taskId: event.taskId, runId: event.steering?.runId });
               break;
+            }
             case "error":
               dispatch({ type: "error", error: event.error });
               refused = true;
@@ -610,6 +643,26 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
   });
   const activeTurn = turn.key === key ? turn : IDLE_TURN;
   const myQuestion = pending?.key === key ? pending : null;
+  const { taskId, runId } = activeTurn;
+  const live = useRef<TurnState>(IDLE_TURN);
+  useLayoutEffect(() => { live.current = activeTurn; }, [activeTurn]);
+  const mineCorrection = correction && correction.key === key && correction.taskId === taskId &&
+    (!runId || correction.runId === runId) ? correction : undefined;
+  const steeringOutcome = mineCorrection?.pending ? "sending" : mineCorrection?.outcome;
+  const acceptedCorrection = steeringOutcome === "accepted" ? mineCorrection?.text : undefined;
+  const steer = useCallback(async (text: string) => {
+    const client = getConversationClient();
+    const signal = abortRef.current?.signal;
+    if (!key || !conversation || !client.steer || !taskId || !runId || !signal || signal.aborted ||
+      live.current.key !== key || live.current.taskId !== taskId || live.current.runId !== runId ||
+      (correctionRef.current?.pending && correctionRef.current.runId === runId)) return false;
+    const correctionId = randomId();
+    correctionRef.current = { key, taskId, runId, correctionId, text, outcome: "unknown", pending: true };
+    setCorrection(correctionRef.current);
+    const outcome = await client.steer({ conversation, taskId, runId, correctionId, text, signal }).catch(() => "unknown" as const);
+    recordOutcome(taskId, { correctionId, runId }, outcome, true);
+    return correctionRef.current?.correctionId === correctionId && correctionRef.current.outcome === "accepted";
+  }, [conversation, key, taskId, runId]);
 
   const retry = useCallback(
     async () => {
@@ -737,6 +790,9 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
           ? ("streaming" as const)
           : ("idle" as const),
       pendingQuestion: myQuestion?.request,
+      steer: runId && taskId && !myQuestion && getConversationClient().steer ? steer : undefined,
+      steeringOutcome,
+      acceptedCorrection,
       send,
       sendQueued,
       cancel,
@@ -754,7 +810,13 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
       key,
       activeTurn,
       myQuestion,
+      runId,
+      taskId,
+      steer,
+      steeringOutcome,
+      acceptedCorrection,
       isDismissing,
+      refreshTranscript,
       send,
       sendQueued,
       cancel,

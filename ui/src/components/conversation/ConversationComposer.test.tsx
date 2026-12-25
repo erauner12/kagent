@@ -41,6 +41,72 @@ describe("ConversationComposer and links in the text", () => {
   });
 });
 
+describe("steering during a response", () => {
+  const button = () => screen.getByRole("button", { name: "Steer now" });
+  const input = () => screen.getByTestId("conversation-input");
+  const type = (value: string) => fireEvent.change(input(), { target: { value } });
+  const enter = () => fireEvent.keyDown(input(), { key: "Enter", code: "Enter", keyCode: 13 });
+
+  it("steers only on explicit click, retains a declined draft and leaves Enter for queuing", async () => {
+    const steer = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const enqueue = vi.fn(() => true);
+    const send = vi.fn();
+    render(<ThemeProvider theme={themeFor("dark")}>
+      <ConversationComposer send={send} steer={steer} isStreaming enqueue={enqueue} />
+    </ThemeProvider>);
+    expect(button()).toBeDisabled();
+    type("Check production");
+    await act(async () => { fireEvent.click(button()); });
+    expect(input()).toHaveValue("Check production");
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(button()); });
+    expect(input()).toHaveValue("");
+    type("Summarize the findings");
+    enter();
+    expect(steer).toHaveBeenCalledTimes(2);
+    expect(enqueue).toHaveBeenCalledWith("Summarize the findings", []);
+  });
+
+  it("blocks attachments and oversized UTF-8 corrections without blocking the queue", () => {
+    render(<ThemeProvider theme={themeFor("dark")}>
+      <ConversationComposer send={vi.fn()} steer={vi.fn()} isStreaming canAttach enqueue={() => true} />
+    </ThemeProvider>);
+    type("é".repeat(2048));
+    expect(button()).toBeEnabled();
+    type("é".repeat(2049));
+    expect(button()).toBeDisabled();
+    type("Check production");
+    fireEvent.change(screen.getByTestId("conversation-file-input"), {
+      target: { files: [new File(["logs"], "logs.txt", { type: "text/plain" })] },
+    });
+    expect(button()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
+  });
+
+  it("protects a pending submission, keeps Stop available and preserves new edits", async () => {
+    let accept!: () => void;
+    const steer = vi.fn(() => new Promise<boolean>((resolve) => { accept = () => resolve(true); }));
+    const enqueue = vi.fn();
+    const composer = (steeringOutcome?: "sending" | "accepted") => <ThemeProvider theme={themeFor("dark")}>
+      <ConversationComposer send={vi.fn()} steer={steer} steeringOutcome={steeringOutcome} acceptedCorrection={steeringOutcome === "accepted" ? "Check production" : undefined} isStreaming enqueue={enqueue} onCancel={vi.fn()} />
+    </ThemeProvider>;
+    const page = render(composer());
+    type("Check production");
+    fireEvent.click(button());
+    page.rerender(composer("sending"));
+    expect(button()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+    enter();
+    expect(enqueue).not.toHaveBeenCalled();
+    type("Another question");
+    await act(async () => accept());
+    page.rerender(composer("accepted"));
+    expect(screen.getByRole("status")).toHaveTextContent("Correction accepted · Check production");
+    expect(input()).toHaveValue("Another question");
+  });
+});
+
 describe("messages queued during a response", () => {
   it("enqueues text and clears the composer while streaming", async () => {
     const enqueue = vi.fn(() => true);

@@ -256,6 +256,15 @@ correct the namespace without restarting the task. The current tool call can
 finish before the agent considers the correction at its next model decision.
 Ordinary sends to a busy session still get the usual refusal.
 
+In the conversation composer, choose **Steer now** for a text correction
+such as “Check production instead.” The button appears when an editable
+task advertises a running execution. **Queue** or Enter saves a follow-up
+such as “Summarize the findings” for the next turn. Stop still cancels the task.
+
+If the correction reply is lost, the UI checks the latest receipt with
+`GetTask`. If it can't confirm acceptance, it keeps the draft for you to
+review. It never queues or resends the correction on its own.
+
 1. Request `https://kagent.dev/extensions/steering/v1` in `A2A-Extensions`
    on the initial send and on each approval or clarification reply. Managed
    agent cards advertise the extension. For a custom workload, check the

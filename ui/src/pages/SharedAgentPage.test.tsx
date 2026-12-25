@@ -101,6 +101,7 @@ describe("SharedAgentPage", () => {
     expect(screen.getByTestId("shared-agent-read-only")).toHaveTextContent("This shared conversation is read-only.");
     expect(screen.queryByTestId(CONTINUE)).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Steer now" })).not.toBeInTheDocument();
   });
 
   it("Given a link that allows forking, when the reader continues, then only the link is sent and their copy opens", async () => {

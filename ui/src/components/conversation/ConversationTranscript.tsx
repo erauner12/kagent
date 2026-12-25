@@ -162,6 +162,9 @@ export function ConversationTranscript({
   );
   const partRenderers = useExtensionConversationPartRenderers();
   const isLive = conversation.phase === "streaming" || Boolean(conversation.pendingQuestion);
+  // The task can park or fail before its correction receipt arrives. Resuming
+  // or retrying then would drop the receipt and carry the draft into a new run.
+  const steering = conversation.steeringOutcome === "sending";
   /* A boundary falls after the last message of the turn it was taken at, so the
      messages are grouped by turn before they are drawn and the line goes between. */
   const pending = conversation.pendingQuestion;
@@ -618,7 +621,7 @@ export function ConversationTranscript({
         <PendingFrame request={conversation.pendingQuestion}>
           <AskUserPrompt
             request={conversation.pendingQuestion}
-            isBusy={conversation.phase === "streaming"}
+            isBusy={conversation.phase === "streaming" || steering}
             onAnswer={act(conversation.answerQuestion)}
             onToolApproval={act(conversation.answerToolApproval)}
             onUrlElicitation={act(conversation.answerUrlElicitation)}
@@ -652,10 +655,10 @@ export function ConversationTranscript({
               : `The conversation refused this message: ${conversation.turnError.message}. If an earlier turn is still running, wait and retry. If the runtime crashed, Recover restores it from its last snapshot and leaves a running one alone.`}
             action={
               <span css={{ display: "flex", gap: 8 }}>
-                <Button size="small" type="primary" loading={isRecovering} onClick={onRecover}>
+                <Button size="small" type="primary" disabled={steering} loading={isRecovering} onClick={onRecover}>
                   Recover
                 </Button>
-                <Button size="small" disabled={isRecovering} onClick={act(conversation.retry)}>
+                <Button size="small" disabled={isRecovering || steering} onClick={act(conversation.retry)}>
                   {retryLabel}
                 </Button>
               </span>
@@ -669,7 +672,7 @@ export function ConversationTranscript({
             title="The agent could not finish this turn"
             description={conversation.turnError.message}
             action={!readOnly && (
-              <Button size="small" onClick={act(conversation.retry)}>
+              <Button size="small" disabled={steering} onClick={act(conversation.retry)}>
                 {retryLabel}
               </Button>
             )}

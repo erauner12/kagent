@@ -142,6 +142,7 @@ beforeEach(() => {
   (conversation as { phase: string }).phase = "idle";
   (conversation as { turnPhase: string }).turnPhase = "idle";
   (conversation as { pendingQuestion?: unknown }).pendingQuestion = undefined;
+  conversation.steeringOutcome = undefined;
   vi.mocked(conversation.send).mockReset();
   vi.mocked(conversation.sendQueued).mockReset();
   vi.mocked(conversation.sendQueued).mockResolvedValue(true);
@@ -177,6 +178,26 @@ describe("a crash recovery in progress", () => {
 });
 
 describe("queued messages", () => {
+  it("waits for the correction receipt when the active task ends before its steering reply", async () => {
+    lifecycle = READY;
+    conversation.phase = "streaming";
+    const page = renderPage();
+    await waitFor(() => expect(composer()).toBeEnabled());
+    fireEvent.change(composer(), { target: { value: "summarize the result" } });
+    fireEvent.keyDown(composer(), { key: "Enter", code: "Enter", keyCode: 13 });
+
+    conversation.steeringOutcome = "sending";
+    conversation.phase = "idle";
+    page.refresh();
+    expect(screen.getByTestId("queued-message")).toBeInTheDocument();
+    expect(conversation.sendQueued).not.toHaveBeenCalled();
+
+    conversation.steeringOutcome = "accepted";
+    page.refresh();
+    await waitFor(() => expect(conversation.sendQueued).toHaveBeenCalledTimes(1));
+    expect(conversation.sendQueued).toHaveBeenCalledWith("summarize the result", [], expect.any(Function), expect.any(String));
+  });
+
   it("waits for each response to finish and sends queued text in order", async () => {
     lifecycle = READY;
     const firstFile = new File(["data"], "first.txt", { type: "text/plain" });

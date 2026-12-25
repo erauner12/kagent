@@ -49,7 +49,7 @@ export function resetConversationClient(): void {
 
 export { A2AGrpcConversationClient } from "./a2aGrpcConversationClient";
 export { MockConversationClient } from "./mockConversationClient";
-export { conversationKey } from "./types";
+export { conversationKey, STEERING_MAX_BYTES } from "./types";
 export type {
   ConversationClient,
   ConversationAskUserPart,
@@ -64,4 +64,8 @@ export type {
   ConversationToolApprovalPart,
   ConversationTurnState,
   SendMessageInput,
+  SteerInput,
+  SteeringOutcome,
+  SteeringReceipt,
+  SteeringState,
 } from "./types";

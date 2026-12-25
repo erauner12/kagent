@@ -25,6 +25,7 @@ import {
 } from "@/generated/a2a_pb";
 import { ErrorInfoSchema } from "@/generated/google/rpc/error_details_pb";
 import { setApiTransport } from "../transport";
+import * as shareToken from "../shareToken";
 import { A2AGrpcConversationClient } from "./a2aGrpcConversationClient";
 import { isSendNotAccepted, mayNeedRecovery, SEND_NOT_ACCEPTED, TURN_ACTIVE } from "../ApiError";
 import { LinkFile } from "./attachments";
@@ -163,6 +164,146 @@ function textOf(message: ConversationMessage): string {
     .join("");
 }
 
+describe("steering an active task", () => {
+  const client = new A2AGrpcConversationClient();
+  const uri = "https://kagent.dev/extensions/steering/v1";
+  const contextId = CONVERSATION.id;
+  const taskId = "task-1";
+  const runId = "run-1";
+  const correctionId = "correction-1";
+  const correction = { conversation: CONVERSATION, taskId, runId, correctionId, text: "Check production instead." };
+  const latest = { runId, correctionId, outcome: "accepted" };
+  const active = {
+    id: taskId, contextId, status: { state: TaskState.WORKING },
+    metadata: { [uri]: { runId, latest } },
+  };
+
+  it("reads working updates and preserves a late failure without advertising a finished run", async () => {
+    const failed = { ...latest, outcome: "failed" };
+    const frame = (state: TaskState, receipt = latest) => ({
+      payload: {
+        case: "statusUpdate",
+        value: { taskId, contextId, status: { state }, metadata: { [uri]: { runId, latest: receipt } } },
+      },
+    });
+    const events = await turn([frame(TaskState.WORKING), frame(TaskState.COMPLETED, failed)]);
+    expect(events).toMatchObject([
+      { type: "status", state: "working", taskId, steering: { runId, latest } },
+      { type: "status", state: "completed", taskId, steering: { latest: failed } },
+    ]);
+    expect(events[1]).not.toHaveProperty("steering.runId");
+  });
+
+  it("learns a target from the fresh reattachment snapshot and clears it when absent", async () => {
+    serve(({ service }) => service(A2AService, {
+      subscribeToTask: async function* () {
+        yield { payload: { case: "task", value: active } };
+        yield { payload: { case: "task", value: { ...active, metadata: undefined } } };
+        yield statusFrame({ state: TaskState.COMPLETED }) as never;
+      },
+    }));
+    const stream = client.send({ conversation: CONVERSATION, text: "", attachTo: taskId });
+    const events = [];
+    for await (const event of stream) events.push(event);
+    expect(events[0]).toMatchObject({ type: "status", taskId, steering: { runId, latest } });
+    expect(events[1]).toMatchObject({ type: "status", taskId, steering: { runId: "" } });
+  });
+
+  it("does not expose a target belonging to another context", async () => {
+    const events = await turn([{ payload: { case: "task", value: { ...active, contextId: "other" } } }]);
+    expect(events[0]).toMatchObject({ type: "status", steering: { runId: "" } });
+  });
+
+  it("keeps shared conversations read-only and rejects malformed corrections before dispatch", async () => {
+    const send = vi.fn();
+    serve(({ service }) => service(A2AService, { sendMessage: send }));
+    for (const invalid of [{ taskId: "" }, { runId: "" }, { text: " " }, { text: "é".repeat(2049) }]) {
+      expect(await client.steer({ ...correction, ...invalid })).toBe("not_accepted");
+    }
+    const token = vi.spyOn(shareToken, "agentInstanceShareToken").mockReturnValue("share");
+    try {
+      expect(await client.steer(correction)).toBe("not_accepted");
+      expect(send).not.toHaveBeenCalled();
+      const events = await turn([{ payload: { case: "task", value: active } }]);
+      expect(events[0]).toMatchObject({ type: "status", steering: { runId: "" } });
+    } finally {
+      token.mockRestore();
+    }
+  });
+
+  it.each(["accepted", "not_accepted", "failed"])("sends a single unary correction and reads %s", async (outcome) => {
+    let sent: SendMessageRequest | undefined;
+    let header: string | null = null;
+    serve(({ service }) => service(A2AService, {
+      sendMessage: (request, context) => {
+        sent = request;
+        header = context.requestHeader.get("a2a-extensions");
+        return { payload: { case: "message", value: {
+          role: Role.AGENT, contextId, taskId, extensions: [uri], parts: [text(outcome)],
+          metadata: { [uri]: { runId: "", latest: { ...latest, outcome } } },
+        } } };
+      },
+    }));
+    expect(await client.steer(correction)).toBe(outcome);
+    expect(header).toBe(`https://kagent.dev/extensions/hitl/v1,${uri}`);
+    expect(sent?.configuration).toBeUndefined();
+    expect(sent).toMatchObject({
+      tenant: CONVERSATION.agent,
+      message: {
+        messageId: correctionId, role: Role.USER, contextId, taskId, extensions: [uri],
+        metadata: { [uri]: { runId } }, parts: [text(correction.text)],
+      },
+    });
+  });
+
+  it("recovers a lost response with read-only GetTask calls, including after completion", async () => {
+    const send = vi.fn(() => { throw new TypeError("Failed to fetch"); });
+    const reads: unknown[] = [];
+    serve(({ service }) => service(A2AService, {
+      sendMessage: send,
+      getTask: (request) => {
+        reads.push(request);
+        if (reads.length === 1) return { ...active, metadata: { [uri]: { runId } } };
+        return { ...active, status: { state: TaskState.COMPLETED } };
+      },
+    }));
+    expect(await client.steer(correction)).toBe("accepted");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(reads).toHaveLength(2);
+    expect(reads[0]).toMatchObject({ id: taskId, tenant: CONVERSATION.agent, historyLength: 0 });
+  });
+
+  it("does not poll for a rejected RPC or accept a reply naming another task", async () => {
+    const getTask = vi.fn();
+    const sendMessage = vi.fn()
+      .mockRejectedValueOnce(new ConnectError("denied", Code.PermissionDenied))
+      .mockResolvedValueOnce({ payload: { case: "message", value: {
+        role: Role.AGENT, contextId, taskId: "other", extensions: [uri], metadata: active.metadata,
+      } } });
+    serve(({ service }) => service(A2AService, { sendMessage, getTask }));
+    expect(await client.steer(correction)).toBe("unknown");
+    expect(await client.steer(correction)).toBe("unknown");
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(getTask).not.toHaveBeenCalled();
+  });
+
+  it.each([{ runId: "old" }, { correctionId: "other" }, { outcome: "unexpected" }])(
+    "never infers delivery from an unrelated or invalid receipt %o",
+    async (change) => {
+      const send = vi.fn(() => { throw new ConnectError("lost", Code.Unavailable); });
+      serve(({ service }) => service(A2AService, {
+        sendMessage: send,
+        getTask: () => ({
+          id: taskId, contextId, status: { state: TaskState.COMPLETED },
+          metadata: { [uri]: { latest: { ...latest, ...change } } },
+        }),
+      }));
+      expect(await client.steer(correction)).toBe("unknown");
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
 /**
  * What actually goes on the wire when a question is answered.
  *
@@ -224,7 +365,10 @@ describe("A2AGrpcConversationClient.send, answering a question", () => {
       void event;
     }
     expect(headers?.["a2a-version"]).toBe("1.0");
-    expect(headers?.["a2a-extensions"]).toBe("https://kagent.dev/extensions/hitl/v1");
+    expect(headers?.["a2a-extensions"]?.split(",")).toEqual([
+      "https://kagent.dev/extensions/hitl/v1",
+      "https://kagent.dev/extensions/steering/v1",
+    ]);
   });
 
   it("names the parked turn, so the answer resumes it instead of opening another", async () => {

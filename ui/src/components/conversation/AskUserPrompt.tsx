@@ -170,7 +170,7 @@ export function AskUserPrompt({
   }
 
   const discard = (
-    <Button size="small" data-testid="conversation-dismiss-question" onClick={onDismiss}>
+    <Button size="small" data-testid="conversation-dismiss-question" disabled={isBusy} onClick={onDismiss}>
       {request.kind === "tool_approval" || request.kind === "url_elicitation"
         ? "Cancel request"
         : "Discard the question"}
@@ -312,7 +312,7 @@ export function AskUserPrompt({
             />
           ),
           secondary: (
-            <ApprovalButton kind="neutral" data-testid="conversation-dismiss-question" icon={<CircleX size={14} aria-hidden />} onClick={onDismiss}>
+            <ApprovalButton kind="neutral" data-testid="conversation-dismiss-question" icon={<CircleX size={14} aria-hidden />} disabled={isBusy} onClick={onDismiss}>
               Cancel request
             </ApprovalButton>
           ),

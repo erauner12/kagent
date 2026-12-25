@@ -58,6 +58,7 @@ import {
   type Part as A2APart,
   type Task as A2ATask,
   type TaskStatus,
+  type TaskStatusUpdateEvent,
 } from "@/generated/a2a_pb";
 import { ErrorInfoSchema } from "@/generated/google/rpc/error_details_pb";
 import { ApiError, fromConnectError, rethrowIfAborted, SEND_NOT_ACCEPTED, TURN_ACTIVE } from "../ApiError";
@@ -74,6 +75,7 @@ import { fileNameFromUrl, isHttpUrl, LinkFile, mediaTypeOf } from "./attachments
 import { agentInstanceShareToken } from "../shareToken";
 import { interleaveTaskMessages } from "./transcriptOrder";
 import { serviceClient } from "../transport";
+import { STEERING_MAX_BYTES } from "./types";
 import type {
   ConversationClient,
   ConversationRef,
@@ -84,10 +86,14 @@ import type {
   ConversationPart,
   ConversationTurnState,
   SendMessageInput,
+  SteerInput,
+  SteeringOutcome,
+  SteeringState,
 } from "./types";
 
 /** The header the controller validates a share token from. */
 const SHARE_HEADER = "X-Share-Token";
+const STEERING_URI = "https://kagent.dev/extensions/steering/v1";
 
 /**
  * How many pages of history are followed before giving up.
@@ -474,12 +480,43 @@ function statusTime(status: TaskStatus | undefined): string {
   return new Date(Number(seconds) * 1000).toISOString();
 }
 
+/** A receipt may describe an earlier execution of this task, even after a pause. */
+function readSteering(metadata?: JsonObject): SteeringState | undefined {
+  const value = metadata?.[STEERING_URI];
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return { runId: "" };
+  const state: SteeringState = { runId: typeof value.runId === "string" && value.runId.trim() ? value.runId : "" };
+  const receipt = value.latest;
+  if (receipt && typeof receipt === "object" && !Array.isArray(receipt)) {
+    const { runId, correctionId, outcome } = receipt;
+    if (
+      typeof runId === "string" && runId &&
+      typeof correctionId === "string" && correctionId &&
+      (outcome === "accepted" || outcome === "not_accepted" || outcome === "failed")
+    ) {
+      state.latest = { runId, correctionId, outcome };
+    }
+  }
+  return state;
+}
+
+function taskSteering({ conversation, attachTo }: SendMessageInput, task: A2ATask | TaskStatusUpdateEvent): SteeringState | undefined {
+  const id = "taskId" in task ? task.taskId : task.id;
+  const matches = id && (!attachTo || id === attachTo) &&
+    task.contextId === conversation.id && !agentInstanceShareToken(conversation.id);
+  const state = matches ? readSteering(task.metadata) : undefined;
+  if (task.status?.state !== TaskState.WORKING) return state?.latest ? { latest: state.latest } : undefined;
+  // A subscription snapshot replaces prior state. A progress delta can omit it.
+  if (!matches || (!state && "id" in task)) return { runId: "" };
+  return state;
+}
+
 export class A2AGrpcConversationClient implements ConversationClient {
   /** What the controller's agent cards advertise. */
   readonly protocolVersion = "A2A 1.0 over gRPC-Web";
 
   /**
-   * Carry the conversation share token and human-in-the-loop extension metadata.
+   * Carry the conversation share token and negotiate HITL and steering together.
    */
   private callOptions(conversation: ConversationRef, signal?: AbortSignal) {
     const headers: Record<string, string> = {
@@ -494,7 +531,7 @@ export class A2AGrpcConversationClient implements ConversationClient {
        * Sending it on a read costs nothing, so it is not worth being clever about
        * which calls need it.
        */
-      [HITL_EXTENSION_HEADER]: HITL_EXTENSION_URI,
+      [HITL_EXTENSION_HEADER]: `${HITL_EXTENSION_URI},${STEERING_URI}`,
     };
     /*
      * A share token, when the page was opened with one for *this* conversation.
@@ -572,6 +609,63 @@ export class A2AGrpcConversationClient implements ConversationClient {
       `The API offered more than ${HISTORY_PAGE_LIMIT} pages of history; the conversation was not read to the end.`,
       { kind: "parse", url: rpcName },
     );
+  }
+
+  async steer(input: SteerInput): Promise<SteeringOutcome> {
+    const { conversation, taskId, runId, correctionId, text, signal } = input;
+    const tenant = conversation.agent;
+    const contextId = conversation.id;
+    const bytes = new TextEncoder();
+    if (
+      signal?.aborted || !tenant || !contextId || agentInstanceShareToken(contextId) ||
+      !taskId || !runId.trim() || !correctionId.trim() || bytes.encode(correctionId).length > 128 ||
+      !text.trim() || bytes.encode(text).length > STEERING_MAX_BYTES
+    ) return "not_accepted";
+
+    const client = serviceClient(A2AService);
+    const options = this.callOptions(conversation, signal);
+    const outcomeOf = (metadata?: JsonObject) => {
+      const latest = readSteering(metadata)?.latest;
+      return latest?.runId === runId && latest.correctionId === correctionId ? latest.outcome : "unknown";
+    };
+    try {
+      // A correction is a unary request. Never pass it through the ordinary
+      // send loop, which may retry a refused prompt or start a new task.
+      const { payload } = await client.sendMessage({
+        tenant,
+        message: {
+          messageId: correctionId, role: Role.USER, contextId, taskId,
+          parts: [{ content: { case: "text", value: text } }],
+          extensions: [STEERING_URI],
+          metadata: { [STEERING_URI]: { runId } },
+        },
+      }, { ...options, timeoutMs: 10_000 });
+      if (payload.case !== "message") return "unknown";
+      const reply = payload.value;
+      if (
+        reply.role !== Role.AGENT || reply.contextId !== contextId ||
+        reply.taskId !== taskId || !reply.extensions.includes(STEERING_URI)
+      ) return "unknown";
+      return outcomeOf(reply.metadata);
+    } catch (error) {
+      const code = ConnectError.from(error).code;
+      if ([Code.PermissionDenied, Code.Unauthenticated, Code.InvalidArgument].includes(code)) return "unknown";
+      // The reply can be lost after admission. The task writer records only
+      // the latest receipt asynchronously, so retry reads alone, briefly.
+      for (const delay of [0, 100, 250, 500]) {
+        if (signal?.aborted) break;
+        try {
+          if (delay) await pause(delay, signal);
+          const task = await client.getTask({ tenant, id: taskId, historyLength: 0 }, { ...options, timeoutMs: 1500 });
+          if (task.id !== taskId || task.contextId !== contextId) break;
+          const outcome = outcomeOf(task.metadata);
+          if (outcome !== "unknown" || task.status?.state !== TaskState.WORKING) return outcome;
+        } catch (readError) {
+          if (!isBrokenTransport(readError)) break;
+        }
+      }
+      return "unknown";
+    }
   }
 
   async *send(input: SendMessageInput): AsyncIterable<ConversationEvent> {
@@ -753,10 +847,7 @@ export class A2AGrpcConversationClient implements ConversationClient {
         const payload = frame.payload;
 
         if (payload.case === "statusUpdate") {
-          const event = payload.value as {
-            taskId: string;
-            status?: TaskStatus;
-          };
+          const event = payload.value as TaskStatusUpdateEvent;
           const status = event.status;
           const message = status?.message;
           const parts = visibleParts(toParts(message?.parts, message?.role), { hideRejected: true });
@@ -792,7 +883,7 @@ export class A2AGrpcConversationClient implements ConversationClient {
             }
           }
 
-          yield { type: "status", state, taskId: event.taskId, awaiting };
+          yield { type: "status", state, taskId: event.taskId, awaiting, steering: taskSteering(input, event) };
           continue;
         }
 
@@ -920,6 +1011,7 @@ export class A2AGrpcConversationClient implements ConversationClient {
             state: turnState(task.status?.state),
             taskId: task.id,
             awaiting: pendingRequestFromStatus(task.id, task.status),
+            steering: taskSteering(input, task),
           };
           continue;
         }

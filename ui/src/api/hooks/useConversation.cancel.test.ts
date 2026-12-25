@@ -38,7 +38,7 @@ function controlledStream() {
   return { push, end, iterable };
 }
 
-function setup() {
+function setup(steer?: ConversationClient["steer"]) {
   const stream = controlledStream();
   const cancel = vi.fn<ConversationClient["cancel"]>(async () => {});
   let signal: AbortSignal | undefined;
@@ -46,6 +46,7 @@ function setup() {
     protocolVersion: "test",
     history: async () => ({ messages: [] }),
     cancel,
+    steer,
     send: (input) => {
       signal = input.signal;
       return stream.iterable();
@@ -54,6 +55,103 @@ function setup() {
   const hook = renderHook(() => useConversation(CONVERSATION));
   return { stream, cancel, hook, isAborted: () => signal?.aborted };
 }
+
+describe("steering a live conversation", () => {
+  afterEach(() => resetConversationClient());
+  const working = { type: "status", state: "working", taskId: "task-1", steering: { runId: "run-1" } } as const;
+
+  it("targets one run, blocks double clicks and keeps a known failure over a late acceptance", async () => {
+    let accept!: () => void;
+    const steer = vi.fn<NonNullable<ConversationClient["steer"]>>(
+      () => new Promise((resolve) => { accept = () => resolve("accepted"); }),
+    );
+    const { stream, hook } = setup(steer);
+    await act(async () => { void hook.result.current.send("check staging"); });
+    expect(hook.result.current.steer).toBeUndefined();
+    await act(async () => stream.push(working));
+    await act(async () => {
+      void hook.result.current.steer!("check production");
+      void hook.result.current.steer!("check production");
+    });
+    expect(steer).toHaveBeenCalledOnce();
+    const [input] = steer.mock.calls[0];
+    expect(input).toMatchObject({
+      conversation: CONVERSATION, taskId: "task-1", runId: "run-1", text: "check production",
+    });
+    expect(hook.result.current.steeringOutcome).toBe("sending");
+    const latest = { correctionId: input.correctionId, runId: input.runId, outcome: "failed" as const };
+    await act(async () => {
+      stream.push({ ...working, steering: { ...working.steering, latest } });
+      stream.end();
+    });
+    await act(async () => accept());
+    expect(hook.result.current.steeringOutcome).toBe("failed");
+    expect(hook.result.current.steer).toBeUndefined();
+    expect(hook.result.current.messages).toHaveLength(1);
+  });
+
+  it("keeps a lost receipt unknown until both ids match, then resets for the next task", async () => {
+    const steer = vi.fn<NonNullable<ConversationClient["steer"]>>().mockRejectedValue(new Error("lost reply"));
+    const { stream, hook } = setup(steer);
+    await act(async () => {
+      void hook.result.current.send("investigate");
+      stream.push(working);
+    });
+    await act(async () => { await hook.result.current.steer!("check production"); });
+    const [{ correctionId, runId }] = steer.mock.calls[0];
+    const latest = { correctionId, runId, outcome: "accepted" as const };
+    await act(async () => {
+      stream.push({ ...working, steering: { runId, latest: { ...latest, runId: "old" } } });
+      stream.push({ ...working, steering: { runId, latest: { ...latest, correctionId: "other" } } });
+    });
+    expect(hook.result.current.steeringOutcome).toBe("unknown");
+    expect(hook.result.current.acceptedCorrection).toBeUndefined();
+    await act(async () => {
+      stream.push({ ...working, steering: { runId, latest } });
+      stream.end();
+    });
+    expect(hook.result.current.steeringOutcome).toBe("accepted");
+    expect(hook.result.current.acceptedCorrection).toBe("check production");
+    expect(steer).toHaveBeenCalledOnce();
+    await act(async () => { await hook.result.current.send("another task"); });
+    expect(hook.result.current.steeringOutcome).toBeUndefined();
+    expect(hook.result.current.acceptedCorrection).toBeUndefined();
+  });
+
+  it("discards a stale control after approval even when the task id is unchanged", async () => {
+    const before = controlledStream();
+    const after = controlledStream();
+    const steer = vi.fn<NonNullable<ConversationClient["steer"]>>().mockResolvedValue("accepted");
+    setConversationClientFactory(() => ({
+      protocolVersion: "test",
+      history: async () => ({ messages: [], runningTaskId: working.taskId }),
+      cancel: async () => {},
+      send: (input) => input.attachTo ? before.iterable() : after.iterable(),
+      steer,
+    }));
+    const hook = renderHook(() => useConversation(CONVERSATION));
+    await waitFor(() => expect(hook.result.current.phase).toBe("streaming"));
+    expect(hook.result.current.steer).toBeUndefined();
+    await act(async () => before.push(working));
+    const stale = hook.result.current.steer!;
+    await act(async () => {
+      before.push({ type: "status", state: "input_required", taskId: working.taskId,
+        awaiting: { kind: "tool_approval", taskId: working.taskId, tools: [{ id: "request", name: "read", args: {} }] } });
+      before.end();
+    });
+    expect(hook.result.current.steer).toBeUndefined();
+    await act(async () => {
+      void hook.result.current.answerToolApproval([{ id: "request", approved: true }]);
+      after.push({ ...working, steering: { runId: "run-2" } });
+    });
+    expect(await stale("old correction")).toBe(false);
+    expect(steer).not.toHaveBeenCalled();
+    await act(async () => { await hook.result.current.steer!("new correction"); });
+    expect(steer).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-2" }));
+    await act(async () => { await hook.result.current.cancel(); after.end(); });
+    expect(hook.result.current.steer).toBeUndefined();
+  });
+});
 
 describe("useConversation cancel", () => {
   afterEach(() => resetConversationClient());

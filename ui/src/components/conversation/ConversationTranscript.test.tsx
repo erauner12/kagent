@@ -47,6 +47,40 @@ function renderScrolledUp(conversation: ConversationController) {
   return { top: () => top, rerender: (props: Parameters<typeof page>[0]) => rerender(page(props)) };
 }
 
+describe("a correction still awaiting its receipt", () => {
+  it("holds the approval until the correction settles, even when delivery is unknown", () => {
+    const conversation = controller({
+      steeringOutcome: "sending",
+      pendingQuestion: {
+        kind: "tool_approval",
+        taskId: "t1",
+        tools: [{ id: "approval-1", name: "read_logs", args: {} }],
+      },
+    });
+    const view = renderScrolledUp(conversation);
+    const approve = screen.getByTestId("conversation-approval-approve");
+    expect(approve).toBeDisabled();
+    expect(screen.getByTestId("conversation-dismiss-question")).toBeDisabled();
+    fireEvent.click(approve);
+    expect(conversation.answerToolApproval).not.toHaveBeenCalled();
+    view.rerender({ conversation: { ...conversation, steeringOutcome: "unknown" } });
+    fireEvent.click(approve);
+    expect(conversation.answerToolApproval).toHaveBeenCalledOnce();
+  });
+
+  it("prevents Retry from replacing the turn before the correction settles", () => {
+    const conversation = controller({ steeringOutcome: "sending", turnError: new Error("stream lost") });
+    const view = renderScrolledUp(conversation);
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry).toBeDisabled();
+    fireEvent.click(retry);
+    expect(conversation.retry).not.toHaveBeenCalled();
+    view.rerender({ conversation: { ...conversation, steeringOutcome: "accepted" } });
+    fireEvent.click(retry);
+    expect(conversation.retry).toHaveBeenCalledOnce();
+  });
+});
+
 describe("ConversationTranscript scrolling", () => {
   it("jumps to the foot when the reader sends, but not when a reply grows while they are scrolled up", () => {
     const view = renderScrolledUp(controller());
