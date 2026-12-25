@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 
 	"go.opentelemetry.io/otel/propagation"
 )
@@ -41,6 +42,7 @@ type rpcFrame struct {
 type rpcClient struct {
 	writer   io.WriteCloser
 	writeMu  sync.Mutex
+	steering atomic.Pointer[steerCall]
 	frames   chan rpcFrame
 	readDone chan struct{}
 }
@@ -77,7 +79,9 @@ func (c *rpcClient) read(reader io.Reader, max int) {
 				c.frames <- rpcFrame{err: fmt.Errorf("unsupported Codex JSON-RPC version %q", message.JSONRPC)}
 				return
 			}
-			c.frames <- rpcFrame{message: message}
+			if !c.routeSteerReply(message) {
+				c.frames <- rpcFrame{message: message}
+			}
 		}
 		if errors.Is(err, io.EOF) {
 			return
@@ -166,6 +170,12 @@ func (c *rpcClient) respond(id json.RawMessage, result any) error {
 }
 
 func (c *rpcClient) write(message rpcMessage, params any) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.writeLocked(message, params)
+}
+
+func (c *rpcClient) writeLocked(message rpcMessage, params any) error {
 	if params != nil {
 		raw, err := json.Marshal(params)
 		if err != nil {
@@ -177,8 +187,6 @@ func (c *rpcClient) write(message rpcMessage, params any) error {
 	if err != nil {
 		return fmt.Errorf("encode Codex JSON-RPC frame: %w", err)
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
 	if _, err := c.writer.Write(append(data, '\n')); err != nil {
 		return fmt.Errorf("write Codex JSON-RPC frame: %w", err)
 	}
