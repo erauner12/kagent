@@ -14,6 +14,7 @@ import (
 	sdktaskstore "github.com/a2aproject/a2a-go/v2/a2asrv/taskstore"
 	"google.golang.org/grpc"
 
+	"github.com/kagent-dev/kagent/go/adk/pkg/steering"
 	apia2a "github.com/kagent-dev/kagent/go/api/a2a"
 	runtimev1 "github.com/kagent-dev/kagent/go/api/gen/kagent/runtime/v1"
 	"github.com/kagent-dev/kagent/go/pkg/logging"
@@ -69,6 +70,14 @@ type settledExecutor struct {
 func (e *settledExecutor) Before(ctx context.Context, call *a2asrv.CallContext, request *a2asrv.Request) (context.Context, any, error) {
 	state := &execution{ready: make(chan struct{})}
 	if send, ok := request.Payload.(*a2a.SendMessageRequest); ok {
+		state.steerable = apia2a.EnableSteering(ctx)
+		if apia2a.DeclaresSteering(send) {
+			if !state.steerable || call.Method() != "SendMessage" {
+				return ctx, nil, a2a.ErrInvalidParams
+			}
+			result, err := e.steer(ctx, send)
+			return ctx, result, err
+		}
 		if values, ok := call.ServiceParams().Get(apia2a.DispatchHeader); ok && len(values) == 1 {
 			state.dispatchID = &values[0]
 		}
@@ -152,6 +161,9 @@ func (e *settledExecutor) detachIdle(state *execution) *IdleActivity {
 
 type executionKey struct{}
 type execution struct {
+	steerable  bool
+	contextID  string
+	run        *steering.Run // guarded by settledExecutor.mu
 	dispatchID *string
 	ready      chan struct{}
 	failed     atomic.Bool
@@ -295,6 +307,22 @@ func (e *settledExecutor) Execute(ctx context.Context, input *a2asrv.ExecutorCon
 			yield(drainAbortedEvent(input), nil)
 			return
 		}
+		var run *steering.Run
+		if state.steerable {
+			var last *apia2a.SteeringReceipt
+			if input.StoredTask != nil {
+				last = apia2a.SteeringFromMetadata(input.StoredTask.Metadata).Latest
+			}
+			nativeCtx, run = steering.Start(nativeCtx, last)
+			defer run.Close()
+			e.mu.Lock()
+			state.contextID = input.ContextID
+			state.run = run
+			if state.canceled.Load() || e.draining {
+				run.Close()
+			}
+			e.mu.Unlock()
+		}
 		nativeStarted = true
 		drained := func() bool { return errors.Is(context.Cause(nativeCtx), errDrainDeadline) }
 		// finished records whether the native run reached its boundary before the
@@ -302,7 +330,7 @@ func (e *settledExecutor) Execute(ctx context.Context, input *a2asrv.ExecutorCon
 		// so the deadline may pass while a finished run tears down.
 		finished := false
 		native := func(yield func(a2a.Event, error) bool) {
-			for event, err := range e.AgentExecutor.Execute(nativeCtx, input) {
+			for event, err := range steeringEvents(run, abort, input, e.AgentExecutor.Execute(nativeCtx, input)) {
 				if err == nil && boundaryEvent(event) {
 					finished = !drained()
 				}
@@ -311,7 +339,7 @@ func (e *settledExecutor) Execute(ctx context.Context, input *a2asrv.ExecutorCon
 				}
 			}
 		}
-		for event, err := range settledEvents(native) {
+		for event, err := range settledEvents(native, run) {
 			// After the deadline, only a boundary reached before it gets through.
 			early := finished && err == nil && boundaryEvent(event)
 			if drained() && !early {
@@ -325,7 +353,11 @@ func (e *settledExecutor) Execute(ctx context.Context, input *a2asrv.ExecutorCon
 		// context. Replace that with the drain's failure, which tells the user to
 		// resend, unless the run reached its boundary first.
 		if drained() && !finished {
-			yield(drainAbortedEvent(input), nil)
+			failure := drainAbortedEvent(input)
+			if run != nil {
+				run.Finish().Attach(failure)
+			}
+			yield(failure, nil)
 		}
 	}
 }
@@ -340,13 +372,18 @@ func drainAbortedEvent(input *a2asrv.ExecutorContext) *a2a.TaskStatusUpdateEvent
 func (e *settledExecutor) Cancel(ctx context.Context, input *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
 	// A cancellation event may wait behind the first save. Stop native startup
 	// immediately, before the SDK consumes that event.
+	var run *steering.Run
 	e.mu.Lock()
 	for _, call := range e.pending[input.TaskID] {
 		call.canceled.Store(true)
+		if call.run != nil {
+			run = call.run
+			run.Close()
+		}
 	}
 	e.mu.Unlock()
 	e.track(ctx, input.TaskID)
-	return settledEvents(e.AgentExecutor.Cancel(ctx, input))
+	return settledEvents(e.AgentExecutor.Cancel(ctx, input), run)
 }
 
 // Execute and Cancel can overlap. The SDK runs their cleanup callbacks in
@@ -505,7 +542,7 @@ func (e *settledExecutor) flushWithin(ctx context.Context) error {
 	return e.flush(ctx)
 }
 
-func settledEvents(events iter.Seq2[a2a.Event, error]) iter.Seq2[a2a.Event, error] {
+func settledEvents(events iter.Seq2[a2a.Event, error], run *steering.Run) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
 		var boundary a2a.Event
 		for event, err := range events {
@@ -524,6 +561,10 @@ func settledEvents(events iter.Seq2[a2a.Event, error]) iter.Seq2[a2a.Event, erro
 			}
 		}
 		if boundary != nil {
+			// Native cleanup can still mark an unused correction as failed.
+			if carrier, ok := boundary.(a2a.MetadataCarrier); ok && run != nil {
+				run.Finish().Attach(carrier)
+			}
 			yield(boundary, nil)
 		}
 	}

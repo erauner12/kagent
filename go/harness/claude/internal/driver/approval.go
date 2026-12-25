@@ -31,6 +31,7 @@ type ApprovalBroker struct {
 	listener  net.Listener
 	server    *http.Server
 	mu        sync.Mutex
+	turn      *steerableTurn
 }
 
 type permissionPromptInput struct {
@@ -46,6 +47,7 @@ type permissionPromptOutput struct {
 }
 
 type hookInput struct {
+	AgentID   string         `json:"agent_id,omitempty"`
 	SessionID string         `json:"session_id"`
 	Event     string         `json:"hook_event_name"`
 	ToolID    string         `json:"tool_use_id"`
@@ -54,14 +56,17 @@ type hookInput struct {
 }
 
 type hookOutput struct {
-	Continue   *bool  `json:"continue,omitempty"`
-	StopReason string `json:"stopReason,omitempty"`
-	Specific   struct {
-		Event        string         `json:"hookEventName"`
-		Decision     string         `json:"permissionDecision,omitempty"`
-		Reason       string         `json:"permissionDecisionReason,omitempty"`
-		UpdatedInput map[string]any `json:"updatedInput,omitempty"`
-	} `json:"hookSpecificOutput"`
+	Continue   *bool              `json:"continue,omitempty"`
+	StopReason string             `json:"stopReason,omitempty"`
+	Specific   hookSpecificOutput `json:"hookSpecificOutput,omitzero"`
+}
+
+type hookSpecificOutput struct {
+	AdditionalContext string         `json:"additionalContext,omitempty"`
+	Event             string         `json:"hookEventName"`
+	Decision          string         `json:"permissionDecision,omitempty"`
+	Reason            string         `json:"permissionDecisionReason,omitempty"`
+	UpdatedInput      map[string]any `json:"updatedInput,omitempty"`
 }
 
 func NewApprovalBroker(protectedServers []string, directory string, maxBodyBytes int) (*ApprovalBroker, error) {
@@ -216,20 +221,35 @@ func (b *ApprovalBroker) handleHook(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(output)
 }
 
-func (b *ApprovalBroker) resolveHook(r *http.Request, output *hookOutput) error {
-	var input hookInput
+func (input *hookInput) decode(r *http.Request) error {
 	decoder := json.NewDecoder(r.Body)
-	if err := decoder.Decode(&input); err != nil {
+	if err := decoder.Decode(input); err != nil {
 		return err
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return fmt.Errorf("Claude hook contains trailing data")
 	}
-	if r.Method != http.MethodPost || input.Event != "PreToolUse" || input.SessionID == "" || input.ToolID == "" || input.ToolName == "" {
+	if r.Method != http.MethodPost || input.SessionID == "" || input.ToolID == "" || input.ToolName == "" {
+		return fmt.Errorf("invalid Claude hook")
+	}
+	return nil
+}
+
+func (b *ApprovalBroker) resolveHook(r *http.Request, output *hookOutput) error {
+	var input hookInput
+	if err := input.decode(r); err != nil {
+		return err
+	}
+	if input.Event != "PreToolUse" {
 		return fmt.Errorf("invalid Claude hook")
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	defer func() {
+		if b.turn != nil && input.AgentID == "" && output.Continue == nil && (output.Specific.Decision == "" || output.Specific.Decision == "allow") {
+			b.turn.active[input.tool()] = true
+		}
+	}()
 	record, err := loadDeferred(b.directory, int(b.maxBody))
 	if err != nil {
 		return err
@@ -296,17 +316,16 @@ func (b *ApprovalBroker) resolveHook(r *http.Request, output *hookOutput) error 
 // executing canceled tool settles. PreToolUse also blocks subsequent tools.
 func (b *ApprovalBroker) handleFailure(w http.ResponseWriter, r *http.Request) {
 	var input hookInput
-	var output struct {
-		Continue   *bool  `json:"continue,omitempty"`
-		StopReason string `json:"stopReason,omitempty"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err == nil && (input.Event == "PostToolUseFailure" || input.Event == "PostToolUse") {
+	var output hookOutput
+	if err := input.decode(r); err == nil && (input.Event == "PostToolUseFailure" || input.Event == "PostToolUse") {
 		b.mu.Lock()
 		record, err := loadDeferred(b.directory, int(b.maxBody))
 		if err == nil && record != nil && record.Canceling && record.SessionID == input.SessionID && record.Phase != phaseCanceled {
 			stop := false
 			output.Continue = &stop
 			output.StopReason = "The task was canceled."
+		} else if err == nil && b.turn != nil && input.AgentID == "" {
+			output.Specific = b.turn.finishTool(input)
 		}
 		b.mu.Unlock()
 	}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kagent-dev/kagent/go/adk/pkg/steering"
 	"github.com/kagent-dev/kagent/go/harness/internal/utils"
 	"github.com/kagent-dev/kagent/go/harness/runtime"
 )
@@ -250,10 +251,13 @@ func mcpOnlyApprovalPolicy() map[string]any {
 }
 
 func (d *ProcessDriver) consume(ctx context.Context, session *processSession, sink runtime.EventSink) (runtime.Outcome, error) {
+	unregister := steering.Register(ctx, session.steer)
+	defer unregister()
 	client, wait, stderr, translator := session.client, session.wait, session.stderr, session.translator
 	for {
 		select {
 		case <-ctx.Done():
+			unregister()
 			interrupted := time.Now()
 			err := d.interrupt(session, sink)
 			if err != nil {
@@ -286,6 +290,7 @@ func (d *ProcessDriver) consume(ctx context.Context, session *processSession, si
 					return runtime.Outcome{}, err
 				}
 				if expose {
+					unregister()
 					translator.endOpenCalls()
 					return d.deferInput(ctx, session, request, sink)
 				}

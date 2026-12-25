@@ -12,8 +12,11 @@ func TestManagedAgentCardDeclaresHITL(t *testing.T) {
 	card := ManagedAgentCard("managed-agent", &TemplateConfiguration{
 		Name: "managed-agent", Namespace: "", Source: &metav1.ObjectMeta{Name: "managed-agent"},
 	})
-	if !card.Capabilities.Streaming || len(card.Capabilities.Extensions) != 1 {
+	if !card.Capabilities.Streaming || len(card.Capabilities.Extensions) != 2 {
 		t.Fatalf("capabilities = %#v", card.Capabilities)
+	}
+	if ext := card.Capabilities.Extensions[1]; ext.URI != apia2a.SteeringExtensionURI || ext.Required {
+		t.Fatalf("steering extension = %#v", ext)
 	}
 	extension := card.Capabilities.Extensions[0]
 	if extension.URI != apia2a.HITLExtensionURI || extension.Required {

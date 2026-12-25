@@ -65,6 +65,13 @@ func (g *Gateway) cancelTask(ctx context.Context, agent types.NamespacedName, re
 }
 
 func (g *Gateway) sendMessage(ctx context.Context, agent types.NamespacedName, req *a2atype.SendMessageRequest) (result a2atype.SendMessageResult, err error) {
+	enabled := apia2a.EnableSteering(ctx)
+	if apia2a.DeclaresSteering(req) {
+		if !enabled {
+			return nil, a2atype.ErrInvalidParams
+		}
+		return g.steer(ctx, agent, req)
+	}
 	var immediate bool
 	var historyLength *int
 	if req != nil && req.Config != nil {
@@ -137,6 +144,40 @@ func (g *Gateway) sendMessage(ctx context.Context, agent types.NamespacedName, r
 	return result, nil
 }
 
+// steer targets existing work. It must never reserve a dispatch, initiate
+// recovery or replay a send whose result may have been lost.
+func (g *Gateway) steer(ctx context.Context, agent types.NamespacedName, req *a2atype.SendMessageRequest) (a2atype.SendMessageResult, error) {
+	run, err := apia2a.SteeringTarget(req)
+	if err != nil {
+		return nil, err
+	}
+	session, err := g.interactions.PrepareSteer(ctx, agent, req, run)
+	if err != nil {
+		return nil, err
+	}
+	if session == nil {
+		return apia2a.SteeringResponse(req.Message, run, apia2a.SteeringDeclined), nil
+	}
+	client, err := g.dial(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Destroy()
+	result, err := client.SendMessage(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	reply, ok := result.(*a2atype.Message)
+	if !ok || reply.TaskID != req.Message.TaskID || reply.ContextID != req.Message.ContextID {
+		return nil, a2atype.ErrInvalidAgentResponse
+	}
+	receipt := apia2a.SteeringFromMetadata(reply.Metadata).Latest
+	if receipt == nil || receipt.CorrectionID != req.Message.ID || receipt.RunID != run {
+		return nil, a2atype.ErrInvalidAgentResponse
+	}
+	return reply, nil
+}
+
 func (g *Gateway) subscribeToTask(ctx context.Context, agent types.NamespacedName, req *a2atype.SubscribeToTaskRequest) iter.Seq2[a2atype.Event, error] {
 	if req == nil {
 		return errorEvents(a2atype.ErrInvalidParams)
@@ -159,6 +200,11 @@ func (g *Gateway) subscribeToTask(ctx context.Context, agent types.NamespacedNam
 
 func (g *Gateway) sendStreamingMessage(ctx context.Context, agent types.NamespacedName, req *a2atype.SendMessageRequest) iter.Seq2[a2atype.Event, error] {
 	return func(yield func(a2atype.Event, error) bool) {
+		if apia2a.DeclaresSteering(req) {
+			yield(nil, a2atype.ErrInvalidParams)
+			return
+		}
+		apia2a.EnableSteering(ctx)
 		// Reserve only when the caller starts consuming: an unused iterator must
 		// not block lifecycle work with an undispatched reservation.
 		prepared, err := g.interactions.PrepareSend(ctx, agent, req)

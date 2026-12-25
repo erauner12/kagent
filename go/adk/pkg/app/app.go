@@ -175,6 +175,7 @@ func buildAgentCard(cfg AppConfig) a2atype.AgentCard {
 	card := cfg.AgentCard
 	a2a.EnsureHITLExtension(&card)
 	a2a.EnsureUsageExtension(&card)
+	a2a.EnsureSteeringExtension(&card)
 	if cfg.Agent != nil {
 		a2a.EnrichAgentCard(&card, cfg.Agent)
 	}

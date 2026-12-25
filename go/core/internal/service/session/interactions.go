@@ -201,6 +201,30 @@ func (s *InteractionService) ListTasks(ctx context.Context, agent types.Namespac
 	return response, nil
 }
 
+// PrepareSteer checks update authority on the exact task. A nil session
+// declines an expired target without dialing or waking an actor.
+func (s *InteractionService) PrepareSteer(ctx context.Context, agent types.NamespacedName, req *a2atype.SendMessageRequest, run string) (*apiv1.Session, error) {
+	msg := req.Message
+	if msg == nil || msg.TaskID == "" || msg.ContextID == "" || run == "" {
+		return nil, a2atype.ErrInvalidParams
+	}
+	session, err := s.messageSession(ctx, agent, msg)
+	if err != nil {
+		return nil, err
+	}
+	if session.State != apiv1.RuntimeState_RUNTIME_STATE_READY || session.Operation != apiv1.RuntimeOperation_RUNTIME_OPERATION_NONE || database.CrashRecoveryAdmitted(session) {
+		return nil, nil
+	}
+	task, err := s.store.GetSessionTask(ctx, session.Id, string(msg.TaskID), new(0))
+	if err != nil {
+		return nil, interactionStoreError(ctx, err)
+	}
+	if task.Status.State != a2atype.TaskStateWorking || task.ContextID != msg.ContextID || apia2a.SteeringFromMetadata(task.Metadata).RunID != run {
+		return nil, nil
+	}
+	return session, nil
+}
+
 // PrepareSend authorizes and resolves the conversation, then reserves its input.
 // A retry of a message that opens a task, in a new or an existing
 // conversation, returns its saved task without granting another send.

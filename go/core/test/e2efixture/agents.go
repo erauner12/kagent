@@ -138,14 +138,15 @@ func deleteOnCleanup(t *testing.T, kube ctrlclient.Client, object ctrlclient.Obj
 	})
 }
 
-// StartMCPModelMock serves a mock LLM that answers MCPPrompt with one
+// startModelMock serves a mock LLM that answers MCPPrompt with one
 // add_numbers call on the MCP server whose runtime name is serverName. It
 // returns the model URL and the tool name that runtime reports. With
-// repeatTurns, each turn of a Session gets its own response IDs, and the last
+// RepeatTurns, each turn of a Session gets its own response IDs, and the last
 // result returns the turn of each model request so far. Without it, the last
 // result is nil.
-func StartMCPModelMock(t *testing.T, runtime Runtime, serverName string, repeatTurns bool) (string, string, func() []int) {
+func (a MCPAgent) startModelMock(t *testing.T, serverName string) (string, string, func() []int) {
 	t.Helper()
+	runtime := a.Runtime
 	var cfg mockllm.Config
 	tool := "add_numbers"
 	switch runtime {
@@ -161,9 +162,13 @@ func StartMCPModelMock(t *testing.T, runtime Runtime, serverName string, repeatT
 	default:
 		t.Fatalf("no MCP model fixture for runtime %q", runtime)
 	}
-	baseURL := StartMockLLM(t, cfg)
+	start := a.StartModel
+	if start == nil {
+		start = StartMockLLM
+	}
+	baseURL := start(t, cfg)
 	var turns func() []int
-	if repeatTurns {
+	if a.RepeatTurns {
 		baseURL, turns = startTurnProxy(t, baseURL, cfg, MCPPrompt)
 	}
 	if runtime == RuntimeClaude {
@@ -227,6 +232,8 @@ type MCPAgent struct {
 	// RepeatTurns gives each turn of a Session its own mock response IDs, for
 	// Sessions with more than one turn.
 	RepeatTurns bool
+	// StartModel optionally records or gates model requests before serving the fixture.
+	StartModel func(*testing.T, mockllm.Config) string
 }
 
 // CreatedMCPAgent is an Agent that CreateMCPAgent created.
@@ -246,7 +253,7 @@ func CreateMCPAgent(t *testing.T, kube ctrlclient.Client, agent MCPAgent) Create
 	t.Helper()
 	require.NoError(t, kube.Create(t.Context(), agent.Server), "create RemoteMCPServer")
 	deleteOnCleanup(t, kube, agent.Server)
-	modelURL, tool, turns := StartMCPModelMock(t, agent.Runtime, translator.MCPRuntimeName(Namespace, agent.Server), agent.RepeatTurns)
+	modelURL, tool, turns := agent.startModelMock(t, translator.MCPRuntimeName(Namespace, agent.Server))
 	model := CreateModel(t, kube, agent.Runtime, modelURL, nil)
 	template := &v1alpha3.AgentTemplate{
 		ObjectMeta: metav1.ObjectMeta{GenerateName: "mcp-interaction-", Namespace: Namespace, Labels: agent.Labels},

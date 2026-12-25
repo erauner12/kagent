@@ -248,6 +248,72 @@ Codex and Claude reserve their native session while approval/input is pending.
 Their local executor interceptor rejects input for another task before SDK
 execution. Other harnesses retain their existing policy for parked tasks. All harnesses permit at most one active execution.
 
+## Steering an active task
+
+You ask an agent to investigate a failing deployment in `staging`. While it
+checks the logs, you realize the failure is in `production`. Steering lets you
+correct the namespace without restarting the task. The current tool call can
+finish before the agent considers the correction at its next model decision.
+Ordinary sends to a busy session still get the usual refusal.
+
+1. Request `https://kagent.dev/extensions/steering/v1` in `A2A-Extensions`
+   on the initial send and on each approval or clarification reply. Managed
+   agent cards advertise the extension. For a custom workload, check the
+   implementation. The conformance suite covers the Go ADK BYO image.
+2. On a working task, read `runId` from the task update or `GetTask` metadata
+   under that URI. A card alone cannot tell you which runtime is serving an
+   existing session. Without a live ID, do not send a correction.
+3. Send a unary `SendMessage` with the same extension header and a fresh
+   message ID. Use a single text part (up to 4096 bytes). Omit the send
+   configuration or leave it empty (`{}`). Steering rejects output modes,
+   history limits, push settings and `returnImmediately: true`.
+   In Go, use `a2a.NewSteeringRequest` from `go/api/a2a`.
+   For example, the JSON-RPC parameters for an HTTP request are:
+
+```json
+{
+  "message": {
+    "messageId": "correction-1",
+    "contextId": "existing-session",
+    "taskId": "working-task",
+    "role": "ROLE_USER",
+    "extensions": ["https://kagent.dev/extensions/steering/v1"],
+    "metadata": {
+      "https://kagent.dev/extensions/steering/v1": {"runId": "observed-run"}
+    },
+    "parts": [{"text": "Actually, check the production namespace instead."}]
+  }
+}
+```
+
+The gateway checks permission to update the task and the recorded run ID.
+The runtime checks that ID again against its live execution. A pause ends
+the run. Approval can resume the same task with a new run ID. A correction
+never supplies approval, wakes an actor, queues work or starts a new task.
+
+| Runtime | How it takes the correction |
+| --- | --- |
+| Codex | `turn/steer` targets the expected native turn. |
+| Claude | The authenticated post-tool hook adds context to the result. Admission requires exactly one active root tool call. |
+| Go ADK, including the Go BYO adapter | The root model callback adds the correction once to the next request and session history. |
+
+A run ID identifies the execution. The runtime can still decline the
+correction, for example if Claude has two tools running. Keep the user's
+text available and let them decide whether to send a follow-up.
+
+The reply is an agent message. Its extension metadata contains
+`latest: {runId, correctionId, outcome}`. Match both IDs. **accepted** means
+the adapter took the input. It does not prove the model saw it or acted
+on it. **not_accepted** means this attempt was declined. **failed** reports
+a known failure, including one discovered after acceptance. The task can
+complete or be canceled independently of the receipt.
+
+After a lost reply, poll `GetTask` for the matching `latest` record. The
+normal task writer saves updates asynchronously and retains only the most
+recent receipt. A stale request declined at the gateway never reaches that
+writer. A missing or superseded receipt leaves delivery unknown. Never
+retry automatically or redirect a correction to a new run.
+
 ## Runtime authority
 
 Actor and user calls use the same controller listener (`server.bindAddress`,
