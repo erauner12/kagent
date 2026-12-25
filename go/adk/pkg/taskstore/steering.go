@@ -54,9 +54,11 @@ func steeringEvents(run *steering.Run, abort context.CancelCauseFunc, input *a2a
 		stop := make(chan struct{})
 		done := make(chan struct{})
 		advance := make(chan struct{})
+		var panicked any
 		go func() {
 			defer close(done)
 			defer close(stream)
+			defer func() { panicked = recover() }()
 			for ev, err := range events {
 				select {
 				case <-stop:
@@ -78,6 +80,10 @@ func steeringEvents(run *steering.Run, abort context.CancelCauseFunc, input *a2a
 			default:
 				abort(context.Canceled)
 				<-done
+			}
+			// Preserve the SDK's panic handler on the calling goroutine.
+			if panicked != nil {
+				panic(panicked)
 			}
 		}()
 		for {

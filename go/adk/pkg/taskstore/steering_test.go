@@ -78,3 +78,15 @@ func TestReceiptSurvivesLostResponseDuringBlockedTool(t *testing.T) {
 	require.Len(t, calls, 1)
 	require.Equal(t, "check FRA1", <-calls)
 }
+
+func TestSteeringPreservesExecutorPanic(t *testing.T) {
+	_, abort := context.WithCancelCause(t.Context())
+	defer abort(nil)
+	_, run := steering.Start(t.Context(), nil)
+	stream := steeringEvents(run, abort, &a2asrv.ExecutorContext{}, func(func(a2a.Event, error) bool) {
+		panic("driver failure")
+	})
+	require.PanicsWithValue(t, "driver failure", func() {
+		stream(func(a2a.Event, error) bool { return true })
+	})
+}

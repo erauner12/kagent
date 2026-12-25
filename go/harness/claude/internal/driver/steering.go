@@ -14,7 +14,7 @@ type steerableTurn struct {
 	active  map[rootTool]bool
 	target  rootTool
 	pending steering.Correction
-	done    <-chan struct{}
+	ctx     context.Context
 }
 
 type rootTool struct{ session, id, name string }
@@ -25,7 +25,7 @@ func (b *ApprovalBroker) beginSteering(ctx context.Context) func() {
 	if !steering.Enabled(ctx) {
 		return func() {}
 	}
-	turn := &steerableTurn{active: make(map[rootTool]bool), done: ctx.Done()}
+	turn := &steerableTurn{active: make(map[rootTool]bool), ctx: ctx}
 	b.mu.Lock()
 	b.turn = turn
 	b.mu.Unlock()
@@ -58,10 +58,8 @@ func (turn *steerableTurn) finishTool(input hookInput) hookSpecificOutput {
 	if turn.pending.ID == "" || turn.target != tool {
 		return hookSpecificOutput{}
 	}
-	select {
-	case <-turn.done:
+	if steering.Closed(turn.ctx) {
 		return hookSpecificOutput{}
-	default:
 	}
 	// Marshal quotes newlines and escapes delimiters in Claude's reminder.
 	quoted, err := json.Marshal(turn.pending.Text)

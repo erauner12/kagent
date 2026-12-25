@@ -90,6 +90,10 @@ func TestSteeringEndsWithClaudeProcess(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, apia2a.SteeringAccepted, got)
 			if test.cancel {
+				run.Close()
+				input.Event = "PostToolUse"
+				require.Empty(t, postHook(t, b, input).Specific.AdditionalContext)
+				input.Event = "PreToolUse"
 				cancel()
 			}
 			end()

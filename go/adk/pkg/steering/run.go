@@ -39,6 +39,17 @@ func Start(ctx context.Context, last *apia2a.SteeringReceipt) (context.Context, 
 
 func Enabled(ctx context.Context) bool { return ctx.Value(key{}) != nil }
 
+// Closed also covers the interval between CancelTask and native cancellation.
+func Closed(ctx context.Context) bool {
+	r, _ := ctx.Value(key{}).(*Run)
+	if r == nil || ctx.Err() != nil {
+		return true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.closed
+}
+
 // Register opens admission only after the harness has a native target.
 func Register(ctx context.Context, send func(context.Context, Correction) error) func() {
 	r, _ := ctx.Value(key{}).(*Run)

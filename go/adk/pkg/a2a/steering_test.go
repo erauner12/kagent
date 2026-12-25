@@ -41,6 +41,12 @@ func (m *steeringModel) GenerateContent(ctx context.Context, req *model.LLMReque
 }
 
 func TestSteeringOnlyChangesTheRootRequest(t *testing.T) {
+	t.Run("active", func(t *testing.T) { checkRootCorrection(t, false) })
+	t.Run("canceled before the next decision", func(t *testing.T) { checkRootCorrection(t, true) })
+}
+
+func checkRootCorrection(t *testing.T, cancel bool) {
+	t.Helper()
 	ctx, run := steering.Start(t.Context(), nil)
 	childModel := &steeringModel{usageTestModel: usageTestModel{responses: []model.LLMResponse{usageResponse("child result", 1, 1, 2), usageResponse("child result", 1, 1, 2)}}}
 	child, err := llmagent.New(llmagent.Config{Name: "child", Model: childModel})
@@ -52,6 +58,9 @@ func TestSteeringOnlyChangesTheRootRequest(t *testing.T) {
 	var sendErr error
 	parentModel.onCall = func() {
 		outcome, sendErr = run.Send(ctx, run.Snapshot().RunID, steering.Correction{ID: "c", Text: "check FRA1"})
+		if cancel {
+			run.Close()
+		}
 	}
 	parent, err := llmagent.New(llmagent.Config{Name: "parent", Model: parentModel, Tools: []tool.Tool{agenttool.New(child, nil)}})
 	require.NoError(t, err)
@@ -60,6 +69,9 @@ func TestSteeringOnlyChangesTheRootRequest(t *testing.T) {
 	var state a2a.TaskState
 	for ev, err := range executor.Execute(ctx, input) {
 		require.NoError(t, err)
+		if task, ok := ev.(*a2a.Task); ok && task.Status.State == a2a.TaskStateSubmitted {
+			require.Empty(t, run.Snapshot().RunID, "the submitted snapshot replaces any earlier run marker")
+		}
 		if update, ok := ev.(*a2a.TaskStatusUpdateEvent); ok {
 			state = update.Status.State
 		}
@@ -67,6 +79,10 @@ func TestSteeringOnlyChangesTheRootRequest(t *testing.T) {
 	require.Equal(t, a2a.TaskStateCompleted, state)
 	require.NoError(t, sendErr)
 	require.Equal(t, "accepted", outcome)
-	require.Equal(t, []int{0, 1, 1}, parentModel.counts)
+	if cancel {
+		require.Equal(t, []int{0, 0, 0}, parentModel.counts)
+	} else {
+		require.Equal(t, []int{0, 1, 1}, parentModel.counts)
+	}
 	require.Equal(t, []int{0, 0}, childModel.counts)
 }

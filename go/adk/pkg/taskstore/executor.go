@@ -353,7 +353,11 @@ func (e *settledExecutor) Execute(ctx context.Context, input *a2asrv.ExecutorCon
 		// context. Replace that with the drain's failure, which tells the user to
 		// resend, unless the run reached its boundary first.
 		if drained() && !finished {
-			yield(drainAbortedEvent(input), nil)
+			failure := drainAbortedEvent(input)
+			if run != nil {
+				run.Finish().Attach(failure)
+			}
+			yield(failure, nil)
 		}
 	}
 }

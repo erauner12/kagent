@@ -1,12 +1,8 @@
 package a2agateway
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -31,28 +27,45 @@ func (r *steeringRuntime) SendMessage(_ context.Context, _ a2aclient.ServicePara
 	return apia2a.SteeringResponse(req.Message, "active", "accepted"), nil
 }
 
-func TestSteeringHTTP(t *testing.T) {
-	task := &a2a.Task{ID: "task", ContextID: gatewayTestID, Status: a2a.TaskStatus{State: a2a.TaskStateWorking}}
-	apia2a.SteeringState{RunID: "active"}.Attach(task)
-	store := &gatewayTestStore{session: gatewayTestSession(), task: task}
-	authorizer := &gatewayTestAuthorizer{}
-	runtime := &steeringRuntime{}
-	handler := NewHTTPHandler(newTestGateway(store, authorizer, &gatewayTestDialer{client: gatewayTestClient(t, runtime)}, ""), httpTestAuthenticator{}, nil)
-	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "method": "SendMessage", "params": apia2a.NewSteeringRequest(task, "active", "unique", "check FRA1")})
-	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPost, HTTPPathPrefix+gatewayTestAgent, bytes.NewReader(body))
-	req.Header.Set("Authorization", "Bearer valid")
-	req.Header.Set(a2a.SvcParamVersion, string(a2a.Version))
-	req.Header.Set(a2a.SvcParamExtensions, apia2a.SteeringExtensionURI)
-	res := httptest.NewRecorder()
-	handler.ServeHTTP(res, req)
-	require.Equal(t, http.StatusOK, res.Code)
-	require.Contains(t, res.Body.String(), `"outcome":"accepted"`)
-	require.Contains(t, res.Body.String(), `"correctionId":"unique"`)
-	require.NotContains(t, res.Body.String(), "FRA1")
-	require.Equal(t, auth.VerbUpdate, authorizer.verb)
-	require.Equal(t, 1, runtime.sendCalls)
-	require.Zero(t, store.reserveCalls)
+func TestSteeringAcrossTransports(t *testing.T) {
+	for _, protocol := range []a2a.TransportProtocol{a2a.TransportProtocolJSONRPC, a2a.TransportProtocolGRPC} {
+		t.Run(string(protocol), func(t *testing.T) {
+			task := &a2a.Task{ID: "task", ContextID: gatewayTestID, Status: a2a.TaskStatus{State: a2a.TaskStateWorking}}
+			store := &gatewayTestStore{session: gatewayTestSession(), task: task}
+			authorizer := &gatewayTestAuthorizer{}
+			runtime := &steeringRuntime{}
+			gateway := newTestGateway(store, authorizer, &gatewayTestDialer{client: gatewayTestClient(t, runtime)}, "")
+			transport := newGatewayTestTransport(t, startCoreTestServer(t, gateway, &httpTestShares{sessionID: gatewayTestID}), protocol)
+			params := a2aclient.ServiceParams{a2a.SvcParamVersion: {string(a2a.Version)}, "authorization": {"Bearer valid"}, a2a.SvcParamExtensions: {apia2a.SteeringExtensionURI}}
+			request := func() *a2a.SendMessageRequest {
+				req := apia2a.NewSteeringRequest(task, "active", "unique", "check FRA1")
+				req.Tenant = gatewayTestAgent
+				return req
+			}
+
+			// A session on an older runtime has no marker, even if the card advertises support.
+			reply, err := transport.SendMessage(t.Context(), params, request())
+			require.NoError(t, err)
+			require.Equal(t, apia2a.SteeringDeclined, apia2a.SteeringFromMetadata(reply.Meta()).Latest.Outcome)
+			apia2a.SteeringState{RunID: "active"}.Attach(task)
+			params["x-share-token"] = []string{"share"}
+			_, err = transport.SendMessage(t.Context(), params, request())
+			require.Error(t, err)
+			delete(params, "x-share-token")
+			mixed := request()
+			mixed.Message.Extensions = append(mixed.Message.Extensions, apia2a.HITLExtensionURI)
+			_, err = transport.SendMessage(t.Context(), params, mixed)
+			require.Error(t, err)
+			require.Zero(t, runtime.sendCalls)
+
+			reply, err = transport.SendMessage(t.Context(), params, request())
+			require.NoError(t, err)
+			require.Equal(t, &apia2a.SteeringReceipt{RunID: "active", CorrectionID: "unique", Outcome: "accepted"}, apia2a.SteeringFromMetadata(reply.Meta()).Latest)
+			require.Equal(t, auth.VerbUpdate, authorizer.verb)
+			require.Equal(t, 1, runtime.sendCalls)
+			require.Zero(t, store.reserveCalls)
+		})
+	}
 }
 
 func TestSteeringNeverBecomesAnOrdinarySend(t *testing.T) {
