@@ -55,7 +55,11 @@ func postHook(t *testing.T, b *ApprovalBroker, input hookInput) hookOutput {
 	t.Helper()
 	raw, err := json.Marshal(input)
 	require.NoError(t, err)
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, strings.TrimSuffix(b.URL(), "/mcp")+"/hook", bytes.NewReader(raw))
+	path := "/hook"
+	if input.Event == "PostToolUse" || input.Event == "PostToolUseFailure" {
+		path = "/failure"
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, strings.TrimSuffix(b.URL(), "/mcp")+path, bytes.NewReader(raw))
 	require.NoError(t, err)
 	for name, value := range b.Headers() {
 		req.Header.Set(name, value)
@@ -268,19 +272,7 @@ func testCancellationPostToolHook(t *testing.T, event string) {
 	r := testRecord()
 	r.Canceling, r.Phase = true, "executing"
 	require.NoError(t, saveDeferred(b.directory, 1<<20, &r))
-	raw, err := json.Marshal(hookInput{SessionID: r.SessionID, Event: event, ToolID: r.Tool.ID, ToolName: r.Tool.Name})
-	require.NoError(t, err)
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, strings.TrimSuffix(b.URL(), "/mcp")+"/failure", bytes.NewReader(raw))
-	require.NoError(t, err)
-	for name, value := range b.Headers() {
-		request.Header.Set(name, value)
-	}
-	response, err := http.DefaultClient.Do(request)
-	require.NoError(t, err)
-	defer response.Body.Close()
-	require.Equal(t, http.StatusOK, response.StatusCode)
-	var output hookOutput
-	require.NoError(t, json.NewDecoder(response.Body).Decode(&output))
+	output := postHook(t, b, hookInput{SessionID: r.SessionID, Event: event, ToolID: r.Tool.ID, ToolName: r.Tool.Name})
 	require.NotNil(t, output.Continue)
 	require.False(t, *output.Continue)
 }

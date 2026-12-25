@@ -39,6 +39,20 @@ Production runs retain Claude's native retry defaults. E2E fixtures opt into
 zero retries through an internal test switch while upstream denial handling
 still causes minutes of waiting.
 
+## Active corrections
+
+On a task with steering enabled, Claude can accept one correction while exactly
+one root tool call is running. The authenticated `PostToolUse` or
+`PostToolUseFailure` hook attaches the JSON-quoted user correction alongside
+that call's result for the next model request. Tool permissions stay unchanged.
+Deferred calls become eligible only after approval, under the resumed run ID.
+If the process exits before the matching hook, the driver reports the unused
+correction as failed. Cancellation discards it. No correction carries over.
+
+On Claude Code 2.1.285 a late stdin message can start another turn. Using the
+hooks lets the driver close stdin after the original prompt so Claude can
+finish background work before reporting completion.
+
 ## Telemetry
 
 The driver passes each prompt to Claude Code on stdin as stream-JSON. When
