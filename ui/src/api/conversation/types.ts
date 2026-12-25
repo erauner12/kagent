@@ -84,6 +84,33 @@ export type ConversationTurnState =
   | "failed"
   | "canceled";
 
+export const STEERING_MAX_BYTES = 4096;
+
+/** Acceptance confirms admission only. Delivery may subsequently fail. */
+export type SteeringOutcome = "accepted" | "not_accepted" | "failed" | "unknown";
+
+export interface SteeringReceipt {
+  runId: string;
+  correctionId: string;
+  outcome: Exclude<SteeringOutcome, "unknown">;
+}
+
+export interface SteeringState {
+  /** A task can resume under a new run after approval. */
+  runId?: string;
+  /** The last receipt can outlive the run that produced it. */
+  latest?: SteeringReceipt;
+}
+
+export interface SteerInput {
+  conversation: ConversationRef;
+  taskId: string;
+  runId: string;
+  correctionId: string;
+  text: string;
+  signal?: AbortSignal;
+}
+
 export type ConversationEvent =
   /** A complete message arrived. */
   | { type: "message"; message: ConversationMessage }
@@ -98,7 +125,7 @@ export type ConversationEvent =
    * here rather than left to a re-read, so the choices appear as the turn parks
    * rather than only after a reload.
    */
-  | { type: "status"; state: ConversationTurnState; taskId?: string; awaiting?: PendingRequest }
+  | { type: "status"; state: ConversationTurnState; taskId?: string; awaiting?: PendingRequest; steering?: SteeringState }
   /** The turn failed. The stream ends after this. */
   | { type: "error"; error: Error };
 
@@ -219,6 +246,8 @@ export interface ConversationClient {
   ): Promise<ConversationHistory>;
   /** Sends a message and streams the agent's turn back as it happens. */
   send(input: SendMessageInput): AsyncIterable<ConversationEvent>;
+  /** Correct an active run once. An unknown result must never trigger a resend. */
+  steer?(input: SteerInput): Promise<SteeringOutcome>;
   /** Asks the agent to stop the named turn. */
   cancel(conversation: ConversationRef, taskId: string): Promise<void>;
 }

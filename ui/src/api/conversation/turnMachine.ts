@@ -69,6 +69,8 @@ export interface TurnState {
   phase: ConversationTurnPhase;
   /** The A2A task, once the transport has named it. Needed to cancel. */
   taskId?: string;
+  /** Advertised by a working task for this execution only. */
+  runId?: string;
   /** Set only in `failed`. */
   error?: Error;
 }
@@ -78,7 +80,7 @@ export type TurnEvent =
   /** The reader sent something. The only event that starts a turn over. */
   | { type: "start"; key: string }
   /** The transport reported the task's state. */
-  | { type: "status"; state: ConversationTurnState; taskId?: string }
+  | { type: "status"; state: ConversationTurnState; taskId?: string; runId?: string }
   /** A message or a delta arrived — the answer is visibly happening. */
   | { type: "content" }
   | { type: "error"; error: Error }
@@ -155,8 +157,13 @@ export function nextTurn(current: TurnState, event: TurnEvent): TurnState {
       const wanted = PHASE_BY_TURN_STATE[event.state];
       const taskId = event.taskId ?? current.taskId;
       const phase = advance(current.phase, wanted);
-      if (phase === current.phase && taskId === current.taskId) return current;
-      return { ...current, phase, taskId };
+      // Some progress frames carry no extension. Keep the target across those
+      // frames, but never transfer it to a different task or past a pause.
+      let runId = taskId === current.taskId ? current.runId : undefined;
+      if (event.state === "working" && event.runId !== undefined) runId = event.runId || undefined;
+      if (!taskId || !isActive(phase)) runId = undefined;
+      if (phase === current.phase && taskId === current.taskId && runId === current.runId) return current;
+      return { ...current, phase, taskId, runId };
     }
 
     case "content":
@@ -169,25 +176,25 @@ export function nextTurn(current: TurnState, event: TurnEvent): TurnState {
 
     case "error":
       if (isSettled(current.phase)) return current;
-      return { ...current, phase: "failed", error: event.error };
+      return { ...current, phase: "failed", runId: undefined, error: event.error };
 
     case "cancel":
       // Allowed from a settled turn as well: the reader pressing stop on a turn
       // that finished a moment ago should still leave the page saying "cancelled"
       // rather than silently doing nothing.
       if (current.phase === "idle") return current;
-      return { ...current, phase: "canceled", error: undefined };
+      return { ...current, phase: "canceled", runId: undefined, error: undefined };
 
     case "timeout":
       // A stream that stopped emitting is a failed turn however far it got —
       // including from `streaming`, where half an answer is on screen and nothing
       // is coming to finish it.
       if (isSettled(current.phase)) return current;
-      return { ...current, phase: "failed", error: event.error };
+      return { ...current, phase: "failed", runId: undefined, error: event.error };
 
     case "settle":
       if (!isActive(current.phase)) return current;
-      return { ...current, phase: "completed" };
+      return { ...current, phase: "completed", runId: undefined };
   }
 }
 

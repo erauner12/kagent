@@ -523,15 +523,17 @@ export function AgentConversationPage() {
   }, [sendQueued, updateQueueFor]);
 
   useEffect(() => {
+    // The task can finish before its steering reply arrives. Starting the
+    // queued turn would discard that receipt and leave the old correction in the box.
     if (
       !id || !conversationRef || conversation.isLoadingHistory || !canSend || conversationPhase !== "idle" ||
-      isAwaitingReply || conversation.turnPhase === "failed" || !queueForConversation.length ||
+      conversation.steeringOutcome === "sending" || isAwaitingReply || conversation.turnPhase === "failed" || !queueForConversation.length ||
       drainingConversationsRef.current.has(id)
     ) return;
     const head = queueForConversation[0];
     if (queuedMessageStore.queues.get(id)?.[0]?.id !== head.id) return;
     sendQueuedHead(id, head);
-  }, [id, conversationRef, conversation.isLoadingHistory, canSend, conversationPhase, isAwaitingReply, conversation.turnPhase, sendQueuedHead, queueForConversation, drainRevision]);
+  }, [id, conversationRef, conversation.isLoadingHistory, canSend, conversationPhase, conversation.steeringOutcome, isAwaitingReply, conversation.turnPhase, sendQueuedHead, queueForConversation, drainRevision]);
 
   // Retry of a refused queued head resends it from the queue under its id. One the reader deleted or
   // took back is not resent: the action reads Dismiss and only clears the failure.
@@ -935,6 +937,9 @@ export function AgentConversationPage() {
             <ConversationComposer
               ref={composerRef}
               send={sendFromComposer}
+              steer={canSend && !instance.data?.share ? conversation.steer : undefined}
+              steeringOutcome={conversation.steeringOutcome}
+              acceptedCorrection={conversation.acceptedCorrection}
               isStreaming={conversation.phase === "streaming"}
               onCancel={cancelTurn}
               enqueue={enqueueMessage}

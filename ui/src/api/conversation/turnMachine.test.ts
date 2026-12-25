@@ -29,6 +29,21 @@ function play(events: TurnEvent[], from: TurnState = IDLE_TURN): TurnState {
 const started: TurnEvent = { type: "start", key: KEY };
 
 describe("nextTurn", () => {
+  it("keeps the run across deltas, but drops it on a pause, a new task or a terminal update", () => {
+    const active: TurnEvent = { type: "status", state: "working", taskId: "t", runId: "first" };
+    const streaming = play([started, active, { type: "content" }]);
+    expect(streaming.runId).toBe("first");
+    expect(nextTurn(streaming, { ...active, runId: undefined })).toBe(streaming);
+    expect(nextTurn(streaming, { ...active, taskId: "other", runId: undefined }).runId).toBeUndefined();
+    expect(nextTurn(streaming, { ...active, runId: "" }).runId).toBeUndefined();
+    const paused = nextTurn(streaming, { type: "status", state: "input_required" });
+    expect(paused.runId).toBeUndefined();
+    expect(nextTurn(paused, active).runId).toBeUndefined();
+    expect(play([started, { ...active, runId: "next" }], paused).runId).toBe("next");
+    expect(nextTurn(streaming, { type: "cancel" }).runId).toBeUndefined();
+    expect(nextTurn(streaming, { type: "settle" }).runId).toBeUndefined();
+  });
+
   it("puts a fresh turn in `sending`, which is what lets the reader's message be on screen with nothing back yet", () => {
     const turn = nextTurn(IDLE_TURN, started);
     expect(turn.phase).toBe("sending");
