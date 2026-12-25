@@ -118,6 +118,11 @@ func (s *signInMCPServer) start(t *testing.T) string {
 			},
 		}, nil, nil
 	})
+	return startLocalMCPFixture(t, server)
+}
+
+func startLocalMCPFixture(t *testing.T, server *mcpsdk.Server) string {
+	t.Helper()
 	// Docker Desktop forwards the cluster's connection to a loopback address.
 	// Accept the advertised fixture host on that connection.
 	mux := http.NewServeMux()

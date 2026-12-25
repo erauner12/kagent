@@ -117,6 +117,12 @@ mock servers, and cleanup. The same assertions run against all model protocols.
 The opaque BYO fixture has its own test because it does not consume managed
 agent configuration.
 
+`TestSessionSteering` runs five cases on each of those four configurations.
+The MCP tool holds a real call open. The test checks the next model input for
+both the tool result and the correction, independently of the receipt. Count
+all 20 passing cases when qualifying steering. A skipped harness gives no
+evidence for that configuration.
+
 `TestRuntimeActorJWTAuthentication` exercises real Substrate Actor JWT injection
 for every harness on the same controller endpoint used by user calls. It verifies
 that missing, forged, and uninjected credentials are rejected for TaskStore and
