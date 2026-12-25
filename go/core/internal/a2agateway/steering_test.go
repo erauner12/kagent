@@ -38,7 +38,7 @@ func TestSteeringAcrossTransports(t *testing.T) {
 			transport := newGatewayTestTransport(t, startCoreTestServer(t, gateway, &httpTestShares{sessionID: gatewayTestID}), protocol)
 			params := a2aclient.ServiceParams{a2a.SvcParamVersion: {string(a2a.Version)}, "authorization": {"Bearer valid"}, a2a.SvcParamExtensions: {apia2a.SteeringExtensionURI}}
 			request := func() *a2a.SendMessageRequest {
-				req := apia2a.NewSteeringRequest(task, "active", "unique", "check FRA1")
+				req := apia2a.NewSteeringRequest(task, "active", "unique", "check production")
 				req.Tenant = gatewayTestAgent
 				return req
 			}

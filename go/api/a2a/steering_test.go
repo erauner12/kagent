@@ -10,7 +10,7 @@ import (
 
 func TestSteeringTarget(t *testing.T) {
 	request := func() *a2a.SendMessageRequest {
-		return NewSteeringRequest(&a2a.Task{ID: "task", ContextID: "session"}, "run", "correction", "check FRA1")
+		return NewSteeringRequest(&a2a.Task{ID: "task", ContextID: "session"}, "run", "correction", "check production")
 	}
 	run, err := SteeringTarget(request())
 	require.NoError(t, err)

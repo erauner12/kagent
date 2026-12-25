@@ -43,7 +43,7 @@ func TestReceiptSurvivesLostResponseDuringBlockedTool(t *testing.T) {
 		c, _ := a2asrv.NewCallContext(ctx, a2asrv.NewServiceParams(map[string][]string{a2a.SvcParamExtensions: {apia2a.SteeringExtensionURI}}))
 		return c
 	}
-	original := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("check AMS2"))
+	original := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("check staging"))
 	var run string
 	var received, finished bool
 	for event, err := range h.SendStreamingMessage(call(), &a2a.SendMessageRequest{Message: original}) {
@@ -55,7 +55,7 @@ func TestReceiptSurvivesLostResponseDuringBlockedTool(t *testing.T) {
 		state := apia2a.SteeringFromMetadata(status.Metadata)
 		if run == "" && state.RunID != "" {
 			run = state.RunID
-			req := apia2a.NewSteeringRequest(&a2a.Task{ID: status.TaskID, ContextID: status.ContextID}, run, "correct", "check FRA1")
+			req := apia2a.NewSteeringRequest(&a2a.Task{ID: status.TaskID, ContextID: status.ContextID}, run, "correct", "check production")
 			_, err := h.SendMessage(call(), req)
 			require.NoError(t, err)
 		}
@@ -76,7 +76,7 @@ func TestReceiptSurvivesLostResponseDuringBlockedTool(t *testing.T) {
 	}
 	require.True(t, received && finished)
 	require.Len(t, calls, 1)
-	require.Equal(t, "check FRA1", <-calls)
+	require.Equal(t, "check production", <-calls)
 }
 
 func TestSteeringPreservesExecutorPanic(t *testing.T) {

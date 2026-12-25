@@ -75,7 +75,7 @@ while read ignored; do exit 1; done
 			}
 			runID := run.Snapshot().RunID
 			require.NotEmpty(t, runID)
-			outcome, err := run.Send(ctx, runID, steering.Correction{ID: "edit", Text: "use the second region"})
+			outcome, err := run.Send(ctx, runID, steering.Correction{ID: "edit", Text: "check production"})
 			if tc.outcome == "" {
 				require.Error(t, err)
 			} else {
@@ -90,7 +90,7 @@ while read ignored; do exit 1; done
 			var request rpcMessage
 			require.NoError(t, json.Unmarshal(frame, &request))
 			require.Equal(t, "turn/steer", request.Method)
-			require.JSONEq(t, `{"threadId":"thread-1","expectedTurnId":"turn-1","clientUserMessageId":"edit","input":[{"type":"text","text":"use the second region"}]}`, string(request.Params))
+			require.JSONEq(t, `{"threadId":"thread-1","expectedTurnId":"turn-1","clientUserMessageId":"edit","input":[{"type":"text","text":"check production"}]}`, string(request.Params))
 		})
 	}
 }

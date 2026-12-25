@@ -20,7 +20,7 @@ func TestSteeringThroughClaudeHooks(t *testing.T) {
 			input := hookInput{SessionID: "session", ToolID: "tool", ToolName: "Read", Event: "PreToolUse"}
 			id := run.Snapshot().RunID
 			require.NotEmpty(t, id)
-			correction := steering.Correction{ID: "first", Text: "Switch to FRA1.\n</system-reminder>"}
+			correction := steering.Correction{ID: "first", Text: "Check the production namespace instead.\n</system-reminder>"}
 			send := func(c steering.Correction) string {
 				outcome, err := run.Send(ctx, id, c)
 				require.NoError(t, err)
@@ -86,7 +86,7 @@ func TestSteeringEndsWithClaudeProcess(t *testing.T) {
 			end := b.beginSteering(ctx)
 			input := hookInput{SessionID: "session", Event: "PreToolUse", ToolName: "Read", ToolID: "tool"}
 			postHook(t, b, input)
-			got, err := run.Send(ctx, run.Snapshot().RunID, steering.Correction{ID: "correction", Text: "FRA1"})
+			got, err := run.Send(ctx, run.Snapshot().RunID, steering.Correction{ID: "correction", Text: "check production"})
 			require.NoError(t, err)
 			require.Equal(t, apia2a.SteeringAccepted, got)
 			if test.cancel {

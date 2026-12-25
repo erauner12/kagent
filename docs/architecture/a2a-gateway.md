@@ -250,10 +250,11 @@ execution. Other harnesses retain their existing policy for parked tasks. All ha
 
 ## Steering an active task
 
-Suppose an agent is reading logs when the caller realizes the incident is
-in a different region. A correction can reach the next model decision on
-the same task. A tool already in progress can finish. Ordinary sends to a
-busy session still get the usual refusal.
+You ask an agent to investigate a failing deployment in `staging`. While it
+checks the logs, you realize the failure is in `production`. Steering lets you
+correct the namespace without restarting the task. The current tool call can
+finish before the agent considers the correction at its next model decision.
+Ordinary sends to a busy session still get the usual refusal.
 
 1. Request `https://kagent.dev/extensions/steering/v1` in `A2A-Extensions`
    on the initial send and on each approval or clarification reply. Managed
@@ -278,7 +279,7 @@ busy session still get the usual refusal.
     "metadata": {
       "https://kagent.dev/extensions/steering/v1": {"runId": "observed-run"}
     },
-    "parts": [{"text": "Check FRA1 instead."}]
+    "parts": [{"text": "Actually, check the production namespace instead."}]
   }
 }
 ```

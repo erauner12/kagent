@@ -27,7 +27,7 @@ func (m *steeringModel) GenerateContent(ctx context.Context, req *model.LLMReque
 	count := 0
 	for _, content := range req.Contents {
 		for _, part := range content.Parts {
-			if part.Text == "check FRA1" {
+			if part.Text == "check production" {
 				count++
 			}
 		}
@@ -57,7 +57,7 @@ func checkRootCorrection(t *testing.T, cancel bool) {
 	var outcome string
 	var sendErr error
 	parentModel.onCall = func() {
-		outcome, sendErr = run.Send(ctx, run.Snapshot().RunID, steering.Correction{ID: "c", Text: "check FRA1"})
+		outcome, sendErr = run.Send(ctx, run.Snapshot().RunID, steering.Correction{ID: "c", Text: "check production"})
 		if cancel {
 			run.Close()
 		}
@@ -65,7 +65,7 @@ func checkRootCorrection(t *testing.T, cancel bool) {
 	parent, err := llmagent.New(llmagent.Config{Name: "parent", Model: parentModel, Tools: []tool.Tool{agenttool.New(child, nil)}})
 	require.NoError(t, err)
 	executor := newUsageExecutor(t, parent)
-	input := &a2asrv.ExecutorContext{TaskID: "task", ContextID: "session", Message: a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("check AMS2"))}
+	input := &a2asrv.ExecutorContext{TaskID: "task", ContextID: "session", Message: a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("check staging"))}
 	var state a2a.TaskState
 	for ev, err := range executor.Execute(ctx, input) {
 		require.NoError(t, err)
