@@ -264,8 +264,10 @@ Ordinary sends to a busy session still get the usual refusal.
    under that URI. A card alone cannot tell you which runtime is serving an
    existing session. Without a live ID, do not send a correction.
 3. Send a unary `SendMessage` with the same extension header and a fresh
-   message ID. Use a single text part (up to 4096 bytes) and no send
-   configuration. In Go, use `a2a.NewSteeringRequest` from `go/api/a2a`.
+   message ID. Use a single text part (up to 4096 bytes). Omit the send
+   configuration or leave it empty (`{}`). Steering rejects output modes,
+   history limits, push settings and `returnImmediately: true`.
+   In Go, use `a2a.NewSteeringRequest` from `go/api/a2a`.
    For example, the JSON-RPC parameters for an HTTP request are:
 
 ```json
@@ -294,6 +296,10 @@ never supplies approval, wakes an actor, queues work or starts a new task.
 | Codex | `turn/steer` targets the expected native turn. |
 | Claude | The authenticated post-tool hook adds context to the result. Admission requires exactly one active root tool call. |
 | Go ADK, including the Go BYO adapter | The root model callback adds the correction once to the next request and session history. |
+
+A run ID identifies the execution. The runtime can still decline the
+correction, for example if Claude has two tools running. Keep the user's
+text available and let them decide whether to send a follow-up.
 
 The reply is an agent message. Its extension metadata contains
 `latest: {runId, correctionId, outcome}`. Match both IDs. **accepted** means

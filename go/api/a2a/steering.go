@@ -92,7 +92,11 @@ func DeclaresSteering(req *a2a.SendMessageRequest) bool {
 }
 
 func SteeringTarget(req *a2a.SendMessageRequest) (string, error) {
-	if req == nil || req.Message == nil || req.Config != nil || len(req.Metadata) != 0 {
+	if req == nil || req.Message == nil || len(req.Metadata) != 0 {
+		return "", a2a.ErrInvalidParams
+	}
+	// Some SDKs serialize an empty configuration even when the caller omitted it.
+	if c := req.Config; c != nil && (len(c.AcceptedOutputModes) != 0 || c.HistoryLength != nil || c.PushConfig != nil || c.ReturnImmediately) {
 		return "", a2a.ErrInvalidParams
 	}
 	m := req.Message

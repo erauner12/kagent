@@ -24,12 +24,34 @@ func TestSteeringTarget(t *testing.T) {
 		"agent":             func(m *a2a.Message) { m.Role = a2a.MessageRoleAgent },
 		"empty":             func(m *a2a.Message) { m.Parts[0] = a2a.NewTextPart(" ") },
 		"too long":          func(m *a2a.Message) { m.Parts[0] = a2a.NewTextPart(strings.Repeat("x", 4097)) },
-		"more parts":        func(m *a2a.Message) { m.Parts = append(m.Parts, a2a.NewTextPart("and LON")) },
+		"more parts":        func(m *a2a.Message) { m.Parts = append(m.Parts, a2a.NewTextPart("and staging")) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			req := request()
 			edit(req.Message)
 			require.True(t, DeclaresSteering(req))
+			_, err := SteeringTarget(req)
+			require.ErrorIs(t, err, a2a.ErrInvalidParams)
+		})
+	}
+}
+
+func TestSteeringSendConfiguration(t *testing.T) {
+	task := &a2a.Task{ID: "task", ContextID: "session"}
+	req := NewSteeringRequest(task, "run", "correction", "check production")
+	req.Config = &a2a.SendMessageConfig{}
+	run, err := SteeringTarget(req)
+	require.NoError(t, err)
+	require.Equal(t, "run", run)
+
+	for name, config := range map[string]*a2a.SendMessageConfig{
+		"output modes": {AcceptedOutputModes: []string{"text/plain"}},
+		"push":         {PushConfig: &a2a.PushConfig{}},
+		"history":      {HistoryLength: new(0)},
+		"immediate":    {ReturnImmediately: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req.Config = config
 			_, err := SteeringTarget(req)
 			require.ErrorIs(t, err, a2a.ErrInvalidParams)
 		})

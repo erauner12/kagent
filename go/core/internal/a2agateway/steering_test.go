@@ -58,7 +58,10 @@ func TestSteeringAcrossTransports(t *testing.T) {
 			require.Error(t, err)
 			require.Zero(t, runtime.sendCalls)
 
-			reply, err = transport.SendMessage(t.Context(), params, request())
+			// The JavaScript SDK sends an empty configuration by default.
+			correction := request()
+			correction.Config = &a2a.SendMessageConfig{}
+			reply, err = transport.SendMessage(t.Context(), params, correction)
 			require.NoError(t, err)
 			require.Equal(t, &apia2a.SteeringReceipt{RunID: "active", CorrectionID: "unique", Outcome: "accepted"}, apia2a.SteeringFromMetadata(reply.Meta()).Latest)
 			require.Equal(t, auth.VerbUpdate, authorizer.verb)
